@@ -1,8 +1,9 @@
 import os
 import asyncio
 import logging
+import calendar
 import aiohttp
-from datetime import datetime, time
+from datetime import datetime
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -14,21 +15,49 @@ from database import get_connection
 
 # === НАСТРОЙКИ ===
 BOT_TOKEN = os.environ.get('BOT_TOKEN')
-GOOGLE_BOOKS_API_KEY = "" # Можно получить бесплатно в Google Cloud Console, но работает и без ключа (с лимитами)
+GOOGLE_BOOKS_API_KEY = "" # Можно оставить пустым, работает с лимитами
 logging.basicConfig(level=logging.INFO)
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# === МАШИНА СОСТОЯНИЙ ДЛЯ ОНБОРДИНГА ===
+# === МАШИНА СОСТОЯНИЙ ===
 class OnboardingState(StatesGroup):
     waiting_for_favorites = State()
     waiting_for_interests = State()
     waiting_for_goal = State()
+    choosing_reminder_days = State()
     waiting_for_reminder_time = State()
 
-# === ФУНКЦИЯ ПОИСКА КНИГ (Google Books API) ===
+# === ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ===
+
+def get_days_keyboard(selected_days=None):
+    """Генерирует клавиатуру для выбора дней."""
+    if selected_days is None:
+        selected_days = []
+        
+    days = [
+        ("Пн", "mon"), ("Вт", "tue"), ("Ср", "wed"), 
+        ("Чт", "thu"), ("Пт", "fri"), ("Сб", "sat"), ("Вс", "sun")
+    ]
+    
+    builder = InlineKeyboardBuilder()
+    for text, day_code in days:
+        btn_text = f"✅ {text}" if day_code in selected_days else text
+        builder.button(text=btn_text, callback_data=f"day_{day_code}")
+    
+    builder.adjust(4) 
+    
+    everyday_text = "✅ Каждый день" if "everyday" in selected_days else "Каждый день"
+    builder.button(text=everyday_text, callback_data="day_everyday")
+    
+    builder.button(text="💾 Сохранить и далее", callback_data="days_done")
+    builder.adjust(4, 1) 
+    
+    return builder.as_markup()
+
 async def search_books(query: str, max_results: int = 5):
+    """Ищет книги через Google Books API."""
     url = f"https://www.googleapis.com/books/v1/volumes?q={query}&maxResults={max_results}"
     if GOOGLE_BOOKS_API_KEY:
         url += f"&key={GOOGLE_BOOKS_API_KEY}"
@@ -44,14 +73,13 @@ async def search_books(query: str, max_results: int = 5):
                         'title': info.get('title', 'Без названия'),
                         'author': ', '.join(info.get('authors', ['Неизвестно'])),
                         'pages': info.get('pageCount', 0),
-                        'description': info.get('description', '')[:100] + '...'
                     })
                 return books
     except Exception as e:
         logging.error(f"Ошибка поиска книг: {e}")
         return []
 
-# === ОБРАБОТЧИКИ ===
+# === ОБРАБОТЧИКИ ОНБОРДИНГА ===
 
 @dp.message(Command("start"))
 async def cmd_start(message: Message, state: FSMContext):
@@ -65,59 +93,50 @@ async def cmd_start(message: Message, state: FSMContext):
     conn.close()
     
     if user:
-        await message.answer(f"👋 С возвращением! Твой план на год активен.")
-        # Здесь можно показать меню или прогресс
+        await message.answer(f"👋 С возвращением! Твой план на год активен. Используй меню для управления.")
     else:
         await message.answer(
             "👋 Привет! Я помогу тебе читать осознанно в 2027 году.\n\n"
             "Для начала расскажи: какие 3-5 книг тебе больше всего понравились? "
-            "(Напиши их названия через запятую или с новой строки)"
+            "(Напиши их названия через запятую)"
         )
         await state.set_state(OnboardingState.waiting_for_favorites)
 
-# --- ЭТАП 1: Любимые книги ---
 @dp.message(OnboardingState.waiting_for_favorites)
 async def process_favorites(message: Message, state: FSMContext):
     await state.update_data(favorites=message.text)
     await message.answer(
         "Отличный выбор! 📚\n\n"
         "А что бы ты хотел почитать в ближайшее время? "
-        "Можешь написать жанры (например: 'фантастика, психология') или конкретные темы."
+        "Напиши жанры (например: 'фантастика, психология') или темы."
     )
     await state.set_state(OnboardingState.waiting_for_interests)
 
-# --- ЭТАП 2: Интересы и генерация рекомендаций ---
 @dp.message(OnboardingState.waiting_for_interests)
 async def process_interests(message: Message, state: FSMContext):
     interests = message.text
     await state.update_data(interests=interests)
     
-    # Ищем книги по интересам
     await message.answer("🔍 Ищу интересные книги для тебя... Подожди минуту!")
     books = await search_books(interests, max_results=5)
     
     if not books:
-        await message.answer("Не удалось найти книги по запросу. Давай попробуем позже. А пока скажи, сколько книг хочешь прочитать в 2027 году? (например: 12)")
+        await message.answer("Не удалось найти книги. Давай просто укажем цель. Сколько книг хочешь прочитать в 2027 году?")
         await state.set_state(OnboardingState.waiting_for_goal)
         return
 
-    # Формируем список для выбора
     builder = InlineKeyboardBuilder()
     for i, book in enumerate(books):
         builder.button(text=f"📖 {book['title']}", callback_data=f"rec_book_{i}")
     builder.adjust(1)
     
-    # Сохраняем найденные книги во временное состояние
     await state.update_data(recommendations=books)
     
     await message.answer(
-        f"Вот что я нашел по твоему запросу '{interests}':\n\n"
-        "Выбери книги, которые хочешь добавить в свой план на год:",
+        f"Вот что я нашел по запросу '{interests}':\nВыбери книги для плана:",
         reply_markup=builder.as_markup()
     )
-    # После выбора книг перейдем к цели, но пока ждем колбэки
 
-# Обработка выбора книги из рекомендаций
 @dp.callback_query(F.data.startswith("rec_book_"))
 async def select_recommendation(callback: CallbackQuery, state: FSMContext):
     idx = int(callback.data.split("_")[-1])
@@ -126,39 +145,74 @@ async def select_recommendation(callback: CallbackQuery, state: FSMContext):
     
     if idx < len(books):
         book = books[idx]
-        # Добавляем книгу в список "хочу прочитать" (пока в состоянии)
         selected = data.get('selected_books', [])
-        selected.append(book)
-        await state.update_data(selected_books=selected)
-        await callback.answer(f"Добавлено: {book['title']}")
-        
-        # Можно сделать кнопку "Готово" или просто ждать, пока пользователь напишет цель
-        # Для простоты: после выбора хотя бы одной книги просим цель
-        if len(selected) >= 1: 
-             await callback.message.answer(
-                 "Отлично! Теперь скажи, сколько книг ты хочешь прочитать в 2027 году? "
-                 "(Например: 12, 24, 52 или свое число)"
+        # Проверка на дубликаты
+        if not any(b['title'] == book['title'] for b in selected):
+            selected.append(book)
+            await state.update_data(selected_books=selected)
+            await callback.answer(f"Добавлено: {book['title']}")
+            
+            # После выбора хотя бы одной книги предлагаем перейти к цели
+            # (для простоты интерфейса)
+            await callback.message.answer(
+                 "Книги добавлены! Теперь скажи, сколько книг ты хочешь прочитать в 2027 году? (число)"
              )
              await state.set_state(OnboardingState.waiting_for_goal)
+        else:
+            await callback.answer("Эта книга уже в списке!")
 
-# --- ЭТАП 3: Цель на год ---
 @dp.message(OnboardingState.waiting_for_goal)
 async def process_goal(message: Message, state: FSMContext):
     try:
         goal = int(message.text)
     except ValueError:
-        await message.answer("Пожалуйста, введи число. Сколько книг хочешь прочитать?")
+        await message.answer("Пожалуйста, введи число.")
         return
         
     await state.update_data(goal_books=goal)
+    
     await message.answer(
-        f"Цель принята: {goal} книг в год! 🎯\n\n"
-        "Во сколько тебе удобно получать мягкое напоминание о чтении? "
-        "(Например: 21:00, 22:00, 08:00)"
+        "📅 В какие дни получать напоминания?\n\n"
+        "Выбери дни или 'Каждый день'. Когда закончишь — жми 'Сохранить'.",
+        reply_markup=get_days_keyboard()
     )
-    await state.set_state(OnboardingState.waiting_for_reminder_time)
+    await state.set_state(OnboardingState.choosing_reminder_days)
 
-# --- ЭТАП 4: Время напоминания и финализация ---
+@dp.callback_query(OnboardingState.choosing_reminder_days)
+async def process_day_selection(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    selected_days = data.get('reminder_days', [])
+    action = callback.data
+    
+    if action == "day_everyday":
+        if "everyday" in selected_days:
+            selected_days = []
+        else:
+            selected_days = ["everyday"]
+    elif action == "days_done":
+        if not selected_days:
+            await callback.answer("Выбери хотя бы один день!", show_alert=True)
+            return
+            
+        await state.update_data(reminder_days=selected_days)
+        await callback.message.delete()
+        await callback.message.answer("Во сколько отправлять напоминание в эти дни? (например: 21:00)")
+        await state.set_state(OnboardingState.waiting_for_reminder_time)
+        return
+    else:
+        day_code = action.split("_")[1]
+        if "everyday" in selected_days:
+            selected_days.remove("everyday")
+            
+        if day_code in selected_days:
+            selected_days.remove(day_code)
+        else:
+            selected_days.append(day_code)
+            
+    await state.update_data(reminder_days=selected_days)
+    await callback.message.edit_reply_markup(reply_markup=get_days_keyboard(selected_days))
+    await callback.answer()
+
 @dp.message(OnboardingState.waiting_for_reminder_time)
 async def process_reminder(message: Message, state: FSMContext, fsm_data: dict):
     reminder_time = message.text
@@ -166,15 +220,16 @@ async def process_reminder(message: Message, state: FSMContext, fsm_data: dict):
     username = message.from_user.username or ""
     first_name = message.from_user.first_name or "Друг"
     
-    # Сохраняем пользователя в БД
+    # Преобразуем список дней в строку для БД
+    days_str = ",".join(fsm_data.get('reminder_days', ['everyday']))
+    
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT OR REPLACE INTO users (id, username, first_name, goal_books, reminder_time) VALUES (?, ?, ?, ?, ?)",
-        (user_id, username, first_name, fsm_data.get('goal_books', 12), reminder_time)
+        "INSERT OR REPLACE INTO users (id, username, first_name, goal_books, reminder_days, reminder_time) VALUES (?, ?, ?, ?, ?, ?)",
+        (user_id, username, first_name, fsm_data.get('goal_books', 12), days_str, reminder_time)
     )
     
-    # Сохраняем выбранные книги в БД
     selected_books = fsm_data.get('selected_books', [])
     for book in selected_books:
         cursor.execute(
@@ -189,52 +244,50 @@ async def process_reminder(message: Message, state: FSMContext, fsm_data: dict):
     await message.answer(
         f"🎉 Всё готово, {first_name}!\n\n"
         f"✅ Цель: {fsm_data.get('goal_books')} книг\n"
-        f"⏰ Напоминания: каждый день в {reminder_time}\n"
-        f"📚 В плане уже {len(selected_books)} книг\n\n"
-        "Я буду мягко напоминать тебе о чтении. Если пропустишь день — ничего страшного, просто продолжай!"
+        f"⏰ Напоминания: {days_str.replace(',', ', ')} в {reminder_time}\n"
+        f"📚 В плане: {len(selected_books)} книг"
     )
 
-# === НАПОМИНАНИЯ (ФОНОВАЯ ЗАДАЧА) ===
+# === ФОНОВАЯ ЗАДАЧА НАПОМИНАНИЙ ===
 async def send_daily_reminders():
-    """Проверяет пользователей и отправляет напоминания в нужное время."""
     while True:
-        now = datetime.now().strftime("%H:%M")
+        now = datetime.now()
+        current_time_str = now.strftime("%H:%M")
+        current_day_str = calendar.day_abbr[now.weekday()].lower() 
+        
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT id, first_name, goal_books FROM users WHERE reminder_time = ?", (now,))
+        cursor.execute("SELECT id, first_name, goal_books, reminder_days, reminder_time FROM users WHERE reminder_time = ?", (current_time_str,))
         users = cursor.fetchall()
         conn.close()
         
         for user in users:
-            try:
-                await bot.send_message(
-                    user['id'],
-                    f"🌙 Привет, {user['first_name']}! Время почитать.\n\n"
-                    f"Твоя цель на год: {user['goal_books']} книг. "
-                    f"Сегодняшний вечер — отличный шанс приблизиться к ней. 📖"
-                )
-            except Exception as e:
-                logging.error(f"Не удалось отправить напоминание пользователю {user['id']}: {e}")
+            days_setting = user['reminder_days']
+            should_send = ("everyday" in days_setting) or (current_day_str in days_setting)
                 
-        # Ждем 60 секунд до следующей проверки
+            if should_send:
+                try:
+                    await bot.send_message(
+                        user['id'],
+                        f"🌙 Привет, {user['first_name']}! Время почитать.\nЦель на год: {user['goal_books']} книг. 📖"
+                    )
+                except Exception as e:
+                    logging.error(f"Ошибка напоминания: {e}")
+                    
         await asyncio.sleep(60)
 
-# === ГЛАВНАЯ ФУНКЦИЯ ЗАПУСКА ===
+# === ЗАПУСК ===
 async def main():
-    # Запускаем задачу напоминаний в фоне
     asyncio.create_task(send_daily_reminders())
-    
-    # Запускаем поллинг бота
     asyncio.create_task(dp.start_polling(bot))
     
-    # Фиктивный веб-сервер для Render
     app = web.Application()
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, '0.0.0.0', 8080)
     await site.start()
     
-    print("✅ Бот запущен с онбордингом, поиском книг и напоминаниями!")
+    print("✅ Бот запущен с полным онбордингом и умными напоминаниями!")
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
