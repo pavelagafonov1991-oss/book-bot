@@ -32,7 +32,6 @@ DAY_NAMES = {
     'fri': 'Пт', 'sat': 'Сб', 'sun': 'Вс', 'everyday': 'Каждый день'
 }
 
-# === ЖАНРЫ: кнопка, запрос для Google, кураторская подборка ===
 GENRES = {
     'fantasy': {'label': '🚀 Фантастика', 'query': 'фантастика', 'books': [
         {'title': 'Марсианин', 'author': 'Энди Вейер', 'pages': 384},
@@ -177,33 +176,34 @@ def get_genres_keyboard(selected):
     return builder.as_markup()
 
 
-def get_filtered(candidates, filter_code):
+def get_filtered(items, filter_code):
     if filter_code == 'all':
-        return candidates
-    return [b for b in candidates if b.get('genre') == filter_code]
+        return items
+    return [b for b in items if b.get('genre') == filter_code]
 
 
-def books_page_text(filtered, page, selected_count, goal, filter_label):
+def plan_page_text(filtered, page, total, goal, filter_label):
     total_pages = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
     start = page * PAGE_SIZE
     chunk = filtered[start:start + PAGE_SIZE]
     lines = [
-        f'📚 Подборка под цель {goal} книг. Выбрано: {selected_count}/{goal}',
+        f'📚 Твой список на год: {total} книг (цель {goal}).',
         f'Жанр: {filter_label} · страница {page + 1}/{total_pages}',
         '',
     ]
     if not chunk:
-        lines.append('В этом жанре пока пусто — выбери другой жанр кнопкой выше.')
+        lines.append('В этом жанре пусто — выбери другой кнопкой выше.')
     for i, b in enumerate(chunk, start=start):
         pages = b['pages'] if b['pages'] else '?'
-        lines.append(f"{i + 1}. {b['title']} — {b['author']}, {pages} стр.")
+        genre_label = GENRES.get(b.get('genre', ''), {}).get('label', '')
+        lines.append(f"{i + 1}. {b['title']} — {b['author']}, {pages} стр. {genre_label}")
     lines.append('')
-    lines.append('Отмечай книги ✅, листай ⬅️➡️, 🎲 доберёт остаток.')
+    lines.append('Жми ❌ на книге — уберу её и сразу предложу другую взамен.')
     return '\n'.join(lines)
 
 
-def get_books_keyboard(candidates, selected_titles, page, goal, genres, filter_code):
-    filtered = get_filtered(candidates, filter_code)
+def get_plan_keyboard(plan, page, genres, filter_code):
+    filtered = get_filtered(plan, filter_code)
     total_pages = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, total_pages - 1)
     start = page * PAGE_SIZE
@@ -220,10 +220,9 @@ def get_books_keyboard(candidates, selected_titles, page, goal, genres, filter_c
     for i in range(0, len(chips), 3):
         builder.row(*chips[i:i + 3])
     for i, book in enumerate(chunk, start=start):
-        mark = '✅ ' if book['title'] in selected_titles else ''
         builder.row(InlineKeyboardButton(
-            text=f"{mark}{i + 1}. {book['title'][:38]}",
-            callback_data=f'book_{i}'
+            text=f'❌ {i + 1}. {book["title"][:35]}',
+            callback_data=f'drop_{i}'
         ))
     if total_pages > 1:
         builder.row(
@@ -231,8 +230,8 @@ def get_books_keyboard(candidates, selected_titles, page, goal, genres, filter_c
             InlineKeyboardButton(text=f'{page + 1}/{total_pages}', callback_data='page_noop'),
             InlineKeyboardButton(text='➡️', callback_data='page_next'),
         )
-    builder.row(InlineKeyboardButton(text=f'🎲 Добрать до {goal}', callback_data='books_autofill'))
-    builder.row(InlineKeyboardButton(text=f'✅ Готово ({len(selected_titles)}/{goal})', callback_data='books_done'))
+    builder.row(InlineKeyboardButton(text='🔄 Заменить всю страницу', callback_data='swap_page'))
+    builder.row(InlineKeyboardButton(text=f'✅ Сохранить список ({len(plan)})', callback_data='plan_done'))
     return builder.as_markup()
 
 
@@ -263,9 +262,9 @@ def get_read_keyboard(books):
 
 # === ПОИСК И ПОДБОРКА ===
 
-async def search_books(query, max_results=10):
+async def search_books(query, max_results=10, start_index=0):
     url = 'https://www.googleapis.com/books/v1/volumes'
-    params = {'q': query, 'maxResults': max_results, 'langRestrict': 'ru'}
+    params = {'q': query, 'maxResults': max_results, 'startIndex': start_index, 'langRestrict': 'ru'}
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=15)) as resp:
@@ -288,25 +287,26 @@ async def build_candidate_pool(genres, favorites, goal):
     fav_set = {t.strip().lower() for t in favorites.split(',') if t.strip()}
     pool = []
     seen = set()
-    target = min(max(goal * 2, 12), 60)
+    target = min(max(goal * 3, 30), 100)
 
-    # 1) Google Books по выбранным жанрам (не больше 4 запросов)
+    # Google Books: листаем вглубь по каждому жанру
     for code in genres[:4]:
-        found = await search_books(GENRES[code]['query'], max_results=10)
-        for b in found:
-            key = b['title'].lower()
-            if key not in seen and key not in fav_set:
-                seen.add(key)
-                b['genre'] = code
-                pool.append(b)
+        for start in (0, 10, 20):
+            found = await search_books(GENRES[code]['query'], max_results=10, start_index=start)
+            for b in found:
+                key = b['title'].lower()
+                if key not in seen and key not in fav_set:
+                    seen.add(key)
+                    b['genre'] = code
+                    pool.append(b)
+            if len(pool) >= target:
+                break
         if len(pool) >= target:
             break
 
-    # 2) Кураторская подборка по выбранным жанрам
+    # Кураторский запас по выбранным жанрам
     for code in genres:
         for b in GENRES[code]['books']:
-            if len(pool) >= target:
-                break
             key = b['title'].lower()
             if key not in seen and key not in fav_set:
                 seen.add(key)
@@ -314,7 +314,7 @@ async def build_candidate_pool(genres, favorites, goal):
                 bb['genre'] = code
                 pool.append(bb)
 
-    # 3) Если всё ещё меньше цели — добор из остальных жанров
+    # Если меньше цели — добор из остальных жанров
     if len(pool) < goal:
         for code, g in GENRES.items():
             for b in g['books']:
@@ -328,7 +328,45 @@ async def build_candidate_pool(genres, favorites, goal):
                     pool.append(bb)
             if len(pool) >= goal:
                 break
+
+    random.shuffle(pool)
     return pool
+
+
+async def fetch_more(state: FSMContext, genre_code=None):
+    """Докачивает новые варианты из Google, когда запас иссяк."""
+    data = await state.get_data()
+    genres = data.get('genres', [])
+    offsets = data.get('offsets', {})
+    pool = data.get('candidates', [])
+    seen = {b['title'].lower() for b in pool}
+    codes = [genre_code] if genre_code and genre_code in GENRES else genres[:1]
+    added = 0
+    for code in codes:
+        start = offsets.get(code, 30)
+        found = await search_books(GENRES[code]['query'], max_results=10, start_index=start)
+        offsets[code] = start + 10
+        for b in found:
+            key = b['title'].lower()
+            if key not in seen:
+                seen.add(key)
+                b['genre'] = code
+                pool.append(b)
+                added += 1
+    await state.update_data(candidates=pool, offsets=offsets)
+    return added
+
+
+def pick_replacement(pool, plan, rejected, genre=None):
+    taken = {b['title'].lower() for b in plan} | {t.lower() for t in rejected}
+    available = [b for b in pool if b['title'].lower() not in taken]
+    if genre:
+        same = [b for b in available if b.get('genre') == genre]
+        if same:
+            return random.choice(same)
+    if available:
+        return random.choice(available)
+    return None
 
 
 async def start_onboarding(message: Message, state: FSMContext):
@@ -497,7 +535,7 @@ async def process_genre_selection(callback: CallbackQuery, state: FSMContext):
         await callback.message.edit_reply_markup(reply_markup=None)
         await callback.message.answer(
             '🎯 Сколько книг хочешь прочитать за 2027 год?\n'
-            'Напиши число (например: 12). Я соберу список под цель и твои жанры.'
+            'Напиши число (например: 12). Я сразу соберу список из этого количества.'
         )
         await state.set_state(OnboardingState.waiting_for_goal)
         await callback.answer()
@@ -525,308 +563,15 @@ async def process_goal(message: Message, state: FSMContext):
         await message.answer('Введи число от 1 до 365. Сколько книг за год?')
         return
     await state.update_data(goal_books=goal)
-    await message.answer('🔍 Собираю подборку по твоим жанрам, подожди немного...')
+    await message.answer('🔍 Собираю большой список по твоим жанрам, подожди немного...')
 
     data = await state.get_data()
     genres = data.get('genres', [])
     pool = await build_candidate_pool(genres, data.get('favorites', ''), goal)
+    plan = pool[:goal]
 
-    await state.update_data(candidates=pool, selected_books=[], page=0, filter='all')
-    text = books_page_text(pool, 0, 0, goal, 'Все жанры')
-    kb = get_books_keyboard(pool, [], 0, goal, genres, 'all')
-    await message.answer(text, reply_markup=kb)
-    await state.set_state(OnboardingState.choosing_books)
-
-
-async def refresh_books_message(callback: CallbackQuery, state: FSMContext):
-    data = await state.get_data()
-    candidates = data.get('candidates', [])
-    selected = data.get('selected_books', [])
-    page = data.get('page', 0)
-    goal = data.get('goal_books', 12)
-    genres = data.get('genres', [])
-    filter_code = data.get('filter', 'all')
-    filtered = get_filtered(candidates, filter_code)
-    total_pages = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
-    if page > total_pages - 1:
-        page = total_pages - 1
-        await state.update_data(page=page)
-    label = 'Все жанры' if filter_code == 'all' else GENRES.get(filter_code, {}).get('label', filter_code)
-    titles = [b['title'] for b in selected]
-    text = books_page_text(filtered, page, len(selected), goal, label)
-    kb = get_books_keyboard(candidates, titles, page, goal, genres, filter_code)
-    try:
-        await callback.message.edit_text(text, reply_markup=kb)
-    except Exception:
-        pass
-
-
-@dp.callback_query(OnboardingState.choosing_books, F.data.startswith('filter_'))
-async def books_filter(callback: CallbackQuery, state: FSMContext):
-    code = callback.data.split('_')[1]
-    await state.update_data(filter=code, page=0)
-    await refresh_books_message(callback, state)
-    await callback.answer()
-
-
-@dp.callback_query(OnboardingState.choosing_books, F.data.startswith('book_'))
-async def select_book(callback: CallbackQuery, state: FSMContext):
-    data = await state.get_data()
-    candidates = data.get('candidates', [])
-    filter_code = data.get('filter', 'all')
-    filtered = get_filtered(candidates, filter_code)
-    idx = int(callback.data.split('_')[1])
-    if idx >= len(filtered):
-        await callback.answer()
-        return
-    book = filtered[idx]
-    selected = data.get('selected_books', [])
-    titles = [b['title'] for b in selected]
-    if book['title'] in titles:
-        selected = [b for b in selected if b['title'] != book['title']]
-        await callback.answer('Убрал из плана')
-    else:
-        selected.append(book)
-        await callback.answer('Добавлено ✅')
-    await state.update_data(selected_books=selected)
-    await refresh_books_message(callback, state)
-
-
-@dp.callback_query(OnboardingState.choosing_books, F.data.in_({'page_prev', 'page_next', 'page_noop'}))
-async def books_page_nav(callback: CallbackQuery, state: FSMContext):
-    data = await state.get_data()
-    candidates = data.get('candidates', [])
-    filter_code = data.get('filter', 'all')
-    filtered = get_filtered(candidates, filter_code)
-    total_pages = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
-    page = data.get('page', 0)
-    if callback.data == 'page_prev':
-        if page > 0:
-            page -= 1
-        else:
-            await callback.answer('Это первая страница')
-            return
-    elif callback.data == 'page_next':
-        if page < total_pages - 1:
-            page += 1
-        else:
-            await callback.answer('Это последняя страница')
-            return
-    await state.update_data(page=page)
-    await refresh_books_message(callback, state)
-    await callback.answer()
-
-
-@dp.callback_query(OnboardingState.choosing_books, F.data == 'books_autofill')
-async def books_autofill(callback: CallbackQuery, state: FSMContext):
-    data = await state.get_data()
-    candidates = data.get('candidates', [])
-    filter_code = data.get('filter', 'all')
-    filtered = get_filtered(candidates, filter_code)
-    selected = data.get('selected_books', [])
-    goal = data.get('goal_books', 12)
-    need = goal - len(selected)
-    if need <= 0:
-        await callback.answer('Уже набрано достаточно книг ✅')
-        return
-    titles = [b['title'] for b in selected]
-    remaining = [b for b in filtered if b['title'] not in titles]
-    if not remaining:
-        await callback.answer('В этом жанре больше нечего добавлять', show_alert=True)
-        return
-    add = random.sample(remaining, min(need, len(remaining)))
-    selected = selected + add
-    await state.update_data(selected_books=selected)
-    await refresh_books_message(callback, state)
-    await callback.answer(f'Добрал {len(add)} книг 🎲')
-
-
-@dp.callback_query(OnboardingState.choosing_books, F.data == 'books_done')
-async def books_done(callback: CallbackQuery, state: FSMContext):
-    data = await state.get_data()
-    selected = data.get('selected_books', [])
-    goal = data.get('goal_books', 12)
-    if not selected:
-        await callback.answer('Выбери хотя бы одну книгу или нажми 🎲!', show_alert=True)
-        return
-    await callback.message.edit_reply_markup(reply_markup=None)
-    note = ''
-    if len(selected) < goal:
-        note = f'\n(Пока {len(selected)} из {goal} — остальные добавишь через /add)'
-    await callback.message.answer(
-        f'📚 В плане {len(selected)} книг.{note}\n\n'
-        '📅 В какие дни получать напоминания?\n'
-        'Выбери дни или «Каждый день», потом жми «Сохранить».',
-        reply_markup=get_days_keyboard()
-    )
-    await state.set_state(OnboardingState.choosing_reminder_days)
-    await callback.answer()
-
-
-@dp.callback_query(OnboardingState.choosing_reminder_days)
-async def process_day_selection(callback: CallbackQuery, state: FSMContext):
-    data = await state.get_data()
-    selected_days = data.get('reminder_days', [])
-    action = callback.data
-
-    if action == 'day_everyday':
-        if 'everyday' in selected_days:
-            selected_days = []
-        else:
-            selected_days = ['everyday']
-    elif action == 'days_done':
-        if not selected_days:
-            await callback.answer('Выбери хотя бы один день!', show_alert=True)
-            return
-        await state.update_data(reminder_days=selected_days)
-        await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.message.answer(
-            '⏰ Во сколько отправлять напоминание в эти дни? Время по Москве.\n'
-            'Напиши в формате ЧЧ:ММ (например: 21:30)'
-        )
-        await state.set_state(OnboardingState.waiting_for_reminder_time)
-        await callback.answer()
-        return
-    else:
-        day_code = action.split('_')[1]
-        if 'everyday' in selected_days:
-            selected_days.remove('everyday')
-        if day_code in selected_days:
-            selected_days.remove(day_code)
-        else:
-            selected_days.append(day_code)
-
-    await state.update_data(reminder_days=selected_days)
-    await callback.message.edit_reply_markup(reply_markup=get_days_keyboard(selected_days))
-    await callback.answer()
-
-
-@dp.message(OnboardingState.waiting_for_reminder_time)
-async def process_reminder(message: Message, state: FSMContext):
-    if not message.text:
-        return
-    try:
-        parsed = datetime.strptime(message.text.strip(), '%H:%M')
-    except ValueError:
-        await message.answer('Формат времени: ЧЧ:ММ, например 21:30. Попробуй ещё раз.')
-        return
-    reminder_time = parsed.strftime('%H:%M')
-
-    data = await state.get_data()
-    user_id = message.from_user.id
-    username = message.from_user.username or ''
-    first_name = message.from_user.first_name or 'Друг'
-    days_str = ','.join(data.get('reminder_days', ['everyday']))
-    goal = data.get('goal_books', 12)
-    favorites = data.get('favorites', '')
-    genres = data.get('genres', [])
-    interests = ', '.join(GENRES[c]['label'] for c in genres if c in GENRES)
-
-    conn = get_connection()
-    cur = conn.cursor()
-    cur.execute(
-        'INSERT OR REPLACE INTO users (id, username, first_name, favorites, interests, goal_books, reminder_days, reminder_time) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        (user_id, username, first_name, favorites, interests, goal, days_str, reminder_time)
-    )
-    for book in data.get('selected_books', []):
-        cur.execute(
-            'INSERT INTO user_books (user_id, title, author, total_pages, status) VALUES (?, ?, ?, ?, ?)',
-            (user_id, book['title'], book['author'], book.get('pages', 0), 'want_to_read')
-        )
-    conn.commit()
-    conn.close()
-    await state.clear()
-
-    user = get_user(user_id)
-    books = get_user_books(user_id)
-    await message.answer(
-        f'🎉 Готово, {first_name}! Я записал всё в базу.\n\n' +
-        build_plan_text(user, books) +
-        '\n\nПроверить память: /plan\nДобавить книгу: /add Название'
-    )
-    if books:
-        await message.answer('📖 С чего начнём читать прямо сейчас?', reply_markup=get_read_keyboard(books))
-
-
-# === НАПОМИНАНИЯ (по Москве, 1 раз в день) ===
-
-async def send_daily_reminders():
-    while True:
-        now_msk = datetime.now(timezone.utc) + timedelta(hours=MOSCOW_OFFSET)
-        time_str = now_msk.strftime('%H:%M')
-        day_str = calendar.day_abbr[now_msk.weekday()].lower()
-        date_str = now_msk.strftime('%Y-%m-%d')
-
-        conn = get_connection()
-        cur = conn.cursor()
-        cur.execute('SELECT * FROM users WHERE reminder_time = ?', (time_str,))
-        users = cur.fetchall()
-        for u in users:
-            days = u['reminder_days'] or 'everyday'
-            ok_day = ('everyday' in days) or (day_str in days.split(','))
-            already_sent = u['last_reminder_date'] == date_str
-            if ok_day and not already_sent:
-                try:
-                    await bot.send_message(
-                        u['id'],
-                        f"🌙 Привет, {u['first_name']}! Время почитать.\n"
-                        f"Твоя цель на год: {u['goal_books']} книг. Даже 10 страниц сегодня — это шаг вперёд. 📖"
-                    )
-                    cur.execute('UPDATE users SET last_reminder_date = ? WHERE id = ?', (date_str, u['id']))
-                    conn.commit()
-                except Exception as e:
-                    logging.error(f'Ошибка напоминания для {u["id"]}: {e}')
-        conn.close()
-        await asyncio.sleep(30)
-
-
-# === KEEP-ALIVE ===
-
-async def keep_alive():
-    await asyncio.sleep(60)
-    while True:
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(SERVICE_URL, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                    logging.info(f'Keep-alive ping: {resp.status}')
-        except Exception as e:
-            logging.warning(f'Keep-alive error: {e}')
-        await asyncio.sleep(600)
-
-
-async def run_polling():
-    try:
-        await dp.start_polling(bot)
-    except Exception as e:
-        logging.error(f'Polling упал: {e}')
-
-
-async def handle_root(request):
-    return web.Response(text='Book bot is alive!')
-
-
-# === ЗАПУСК ===
-
-async def main():
-    asyncio.create_task(send_daily_reminders())
-    asyncio.create_task(keep_alive())
-    asyncio.create_task(run_polling())
-
-    app = web.Application()
-    app.router.add_get('/', handle_root)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    port = int(os.environ.get('PORT', 8080))
-    site = web.TCPSite(runner, '0.0.0.0', port)
-    await site.start()
-
-    print('✅ Бот запущен: жанры, список под цель, фильтр по жанрам, выбор что читать')
-    await asyncio.Event().wait()
-
-
-if __name__ == '__main__':
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        print('Бот остановлен.')
+    await state.update_data(candidates=pool, plan=plan, rejected=[], page=0, filter='all', offsets={})
+    text = plan_page_text(plan, 0, len(plan), goal, 'Все жанры')
+    kb = get_plan_keyboard(plan, 0, genres, 'all')
+    if len(plan) < goal:
+        text += f'\n
