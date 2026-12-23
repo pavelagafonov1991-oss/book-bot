@@ -15,7 +15,7 @@ from database import get_connection
 
 # === НАСТРОЙКИ ===
 BOT_TOKEN = os.environ.get('BOT_TOKEN')
-GOOGLE_BOOKS_API_KEY = "" # Можно оставить пустым, работает с лимитами
+GOOGLE_BOOKS_API_KEY = "" 
 logging.basicConfig(level=logging.INFO)
 
 bot = Bot(token=BOT_TOKEN)
@@ -32,7 +32,6 @@ class OnboardingState(StatesGroup):
 # === ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ===
 
 def get_days_keyboard(selected_days=None):
-    """Генерирует клавиатуру для выбора дней."""
     if selected_days is None:
         selected_days = []
         
@@ -57,7 +56,6 @@ def get_days_keyboard(selected_days=None):
     return builder.as_markup()
 
 async def search_books(query: str, max_results: int = 5):
-    """Ищет книги через Google Books API."""
     url = f"https://www.googleapis.com/books/v1/volumes?q={query}&maxResults={max_results}"
     if GOOGLE_BOOKS_API_KEY:
         url += f"&key={GOOGLE_BOOKS_API_KEY}"
@@ -86,14 +84,12 @@ async def cmd_start(message: Message, state: FSMContext):
     user_id = message.from_user.id
     conn = get_connection()
     cursor = conn.cursor()
-    
-    # Проверяем, проходил ли пользователь онбординг
     cursor.execute("SELECT id FROM users WHERE id = ? AND goal_books IS NOT NULL", (user_id,))
     user = cursor.fetchone()
     conn.close()
     
     if user:
-        await message.answer(f"👋 С возвращением! Твой план на год активен. Используй меню для управления.")
+        await message.answer(f"👋 С возвращением! Твой план на год активен.")
     else:
         await message.answer(
             "👋 Привет! Я помогу тебе читать осознанно в 2027 году.\n\n"
@@ -146,18 +142,15 @@ async def select_recommendation(callback: CallbackQuery, state: FSMContext):
     if idx < len(books):
         book = books[idx]
         selected = data.get('selected_books', [])
-        # Проверка на дубликаты
         if not any(b['title'] == book['title'] for b in selected):
             selected.append(book)
             await state.update_data(selected_books=selected)
             await callback.answer(f"Добавлено: {book['title']}")
             
-            # После выбора хотя бы одной книги предлагаем перейти к цели
-            # (для простоты интерфейса)
             await callback.message.answer(
                  "Книги добавлены! Теперь скажи, сколько книг ты хочешь прочитать в 2027 году? (число)"
              )
-             await state.set_state(OnboardingState.waiting_for_goal)
+            await state.set_state(OnboardingState.waiting_for_goal)
         else:
             await callback.answer("Эта книга уже в списке!")
 
@@ -220,7 +213,6 @@ async def process_reminder(message: Message, state: FSMContext, fsm_data: dict):
     username = message.from_user.username or ""
     first_name = message.from_user.first_name or "Друг"
     
-    # Преобразуем список дней в строку для БД
     days_str = ",".join(fsm_data.get('reminder_days', ['everyday']))
     
     conn = get_connection()
