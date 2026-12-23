@@ -15,101 +15,40 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardButton
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from database import get_connection
+from catalog import CATALOG
 
-# === НАСТРОЙКИ ===
 BOT_TOKEN = os.environ.get('BOT_TOKEN')
 SERVICE_URL = os.environ.get('RENDER_EXTERNAL_URL', 'https://book-bot-wqfa.onrender.com')
 MOSCOW_OFFSET = 3
 PAGE_SIZE = 5
 
 logging.basicConfig(level=logging.INFO)
-
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-DAY_NAMES = {
-    'mon': 'Пн', 'tue': 'Вт', 'wed': 'Ср', 'thu': 'Чт',
-    'fri': 'Пт', 'sat': 'Сб', 'sun': 'Вс', 'everyday': 'Каждый день'
-}
-
+DAY_NAMES = {'mon': 'Пн', 'tue': 'Вт', 'wed': 'Ср', 'thu': 'Чт', 'fri': 'Пт', 'sat': 'Сб', 'sun': 'Вс', 'everyday': 'Каждый день'}
 GENRES = {
-    'fantasy': {'label': '🚀 Фантастика', 'query': 'фантастика', 'books': [
-        {'title': 'Марсианин', 'author': 'Энди Вейер', 'pages': 384},
-        {'title': 'Солярис', 'author': 'Станислав Лем', 'pages': 288},
-        {'title': '1984', 'author': 'Джордж Оруэлл', 'pages': 320},
-        {'title': 'Дюна', 'author': 'Фрэнк Герберт', 'pages': 704},
-    ]},
-    'fantazy': {'label': '🐉 Фэнтези', 'query': 'фэнтези', 'books': [
-        {'title': 'Гарри Поттер и философский камень', 'author': 'Дж. К. Роулинг', 'pages': 432},
-        {'title': 'Властелин колец', 'author': 'Дж. Р. Р. Толкин', 'pages': 1120},
-        {'title': 'Ведьмак. Последнее желание', 'author': 'Анджей Сапковский', 'pages': 384},
-        {'title': 'Хоббит', 'author': 'Дж. Р. Р. Толкин', 'pages': 320},
-    ]},
-    'detective': {'label': '🕵️ Детектив', 'query': 'детектив', 'books': [
-        {'title': 'Десять негритят', 'author': 'Агата Кристи', 'pages': 288},
-        {'title': 'Убийство в Восточном экспрессе', 'author': 'Агата Кристи', 'pages': 320},
-        {'title': 'Собака Баскервилей', 'author': 'Артур Конан Дойл', 'pages': 256},
-        {'title': 'Девушка с татуировкой дракона', 'author': 'Стиг Ларссон', 'pages': 608},
-    ]},
-    'psychology': {'label': '🧠 Психология', 'query': 'психология', 'books': [
-        {'title': 'Думай медленно... решай быстро', 'author': 'Даниэль Канеман', 'pages': 656},
-        {'title': 'Тонкое искусство пофигизма', 'author': 'Марк Мэнсон', 'pages': 224},
-        {'title': 'Эмоциональный интеллект', 'author': 'Дэниел Гоулман', 'pages': 480},
-        {'title': 'Человек в поисках смысла', 'author': 'Виктор Франкл', 'pages': 224},
-    ]},
-    'selfdev': {'label': '🌱 Саморазвитие', 'query': 'саморазвитие', 'books': [
-        {'title': '4000 недель. Тайм-менеджмент для смертных', 'author': 'Оливер Беркман', 'pages': 304},
-        {'title': 'Атомные привычки', 'author': 'Джеймс Клир', 'pages': 320},
-        {'title': 'Семь навыков высокоэффективных людей', 'author': 'Стивен Кови', 'pages': 432},
-        {'title': 'Магия утра', 'author': 'Хэл Элрод', 'pages': 288},
-    ]},
-    'business': {'label': '💼 Бизнес', 'query': 'бизнес', 'books': [
-        {'title': 'Богатый папа, бедный папа', 'author': 'Роберт Кийосаки', 'pages': 336},
-        {'title': 'От хорошего к великому', 'author': 'Джим Коллинз', 'pages': 416},
-        {'title': 'Пиши, сокращай', 'author': 'Ильяхов, Сарычева', 'pages': 440},
-        {'title': 'Самый богатый человек в Вавилоне', 'author': 'Джордж Клейсон', 'pages': 224},
-    ]},
-    'history': {'label': '🏛 История', 'query': 'история', 'books': [
-        {'title': 'Sapiens. Краткая история человечества', 'author': 'Юваль Ной Харари', 'pages': 520},
-        {'title': 'Ружья, микробы и сталь', 'author': 'Джаред Даймонд', 'pages': 640},
-        {'title': 'Homo Deus', 'author': 'Юваль Ной Харари', 'pages': 496},
-        {'title': 'Пётр I', 'author': 'Алексей Толстой', 'pages': 720},
-    ]},
-    'science': {'label': '🔬 Наука', 'query': 'научно-популярная', 'books': [
-        {'title': 'Краткая история времени', 'author': 'Стивен Хокинг', 'pages': 256},
-        {'title': 'Краткая история почти всего на свете', 'author': 'Билл Брайсон', 'pages': 544},
-        {'title': 'Эгоистичный ген', 'author': 'Ричард Докинз', 'pages': 512},
-        {'title': 'Космос', 'author': 'Карл Саган', 'pages': 432},
-    ]},
-    'classic': {'label': '📜 Классика', 'query': 'русская классика', 'books': [
-        {'title': 'Мастер и Маргарита', 'author': 'Михаил Булгаков', 'pages': 480},
-        {'title': 'Преступление и наказание', 'author': 'Фёдор Достоевский', 'pages': 672},
-        {'title': 'Евгений Онегин', 'author': 'Александр Пушкин', 'pages': 224},
-        {'title': 'Маленький принц', 'author': 'Антуан де Сент-Экзюпери', 'pages': 96},
-    ]},
-    'biography': {'label': '👤 Биографии', 'query': 'биография', 'books': [
-        {'title': 'Стив Джобс', 'author': 'Уолтер Айзексон', 'pages': 704},
-        {'title': 'Илон Маск', 'author': 'Уолтер Айзексон', 'pages': 688},
-        {'title': 'Дневник Анны Франк', 'author': 'Анна Франк', 'pages': 352},
-        {'title': 'Моя жизнь. Мои достижения', 'author': 'Генри Форд', 'pages': 384},
-    ]},
-    'adventure': {'label': '🗺 Приключения', 'query': 'приключения', 'books': [
-        {'title': 'Остров сокровищ', 'author': 'Р. Л. Стивенсон', 'pages': 320},
-        {'title': 'Таинственный остров', 'author': 'Жюль Верн', 'pages': 640},
-        {'title': 'Робинзон Крузо', 'author': 'Даниель Дефо', 'pages': 352},
-        {'title': 'Шантарам', 'author': 'Грегори Дэвид Робертс', 'pages': 1104},
-    ]},
-    'romance': {'label': '❤️ Романтика', 'query': 'любовный роман', 'books': [
-        {'title': 'Гордость и предубеждение', 'author': 'Джейн Остин', 'pages': 416},
-        {'title': 'Джейн Эйр', 'author': 'Шарлотта Бронте', 'pages': 512},
-        {'title': 'Три товарища', 'author': 'Эрих Мария Ремарк', 'pages': 480},
-        {'title': 'Унесённые ветром', 'author': 'Маргарет Митчелл', 'pages': 1056},
-    ]},
+    'fantasy': {'label': '🚀 Фантастика', 'query': 'фантастика'},
+    'fantazy': {'label': '🐉 Фэнтези', 'query': 'фэнтези'},
+    'detective': {'label': '🕵️ Детектив', 'query': 'детектив'},
+    'psychology': {'label': '🧠 Психология', 'query': 'психология'},
+    'selfdev': {'label': '🌱 Саморазвитие', 'query': 'саморазвитие'},
+    'business': {'label': '💼 Бизнес', 'query': 'бизнес'},
+    'history': {'label': '🏛 История', 'query': 'история'},
+    'science': {'label': '🔬 Наука', 'query': 'научно-популярная'},
+    'classic': {'label': '📜 Классика', 'query': 'русская классика'},
+    'biography': {'label': '👤 Биографии', 'query': 'биография'},
+    'adventure': {'label': '🗺 Приключения', 'query': 'приключения'},
+    'romance': {'label': '❤️ Романтика', 'query': 'любовный роман'},
 }
+GENRE_VARIANTS = {c: [g['query'], g['query'] + ' роман', g['query'] + ' бестселлер', g['query'] + ' книги'] for c, g in GENRES.items()}
+OFFSETS = {}
+SUGGEST_CACHE = {}
 
 
 class OnboardingState(StatesGroup):
     waiting_for_favorites = State()
+    waiting_for_authors = State()
     choosing_genres = State()
     waiting_for_goal = State()
     choosing_books = State()
@@ -117,461 +56,710 @@ class OnboardingState(StatesGroup):
     waiting_for_reminder_time = State()
 
 
-# === РАБОТА С БАЗОЙ ===
+class RatingState(StatesGroup):
+    choosing_book = State()
+    waiting_comment = State()
 
-def get_user(user_id):
-    conn = get_connection()
-    cur = conn.cursor()
-    cur.execute('SELECT * FROM users WHERE id = ?', (user_id,))
+
+def get_user(uid):
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT * FROM users WHERE id = ?', (uid,))
+    r = cur.fetchone(); conn.close(); return r
+
+
+def get_user_books(uid):
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT * FROM user_books WHERE user_id = ? ORDER BY id', (uid,))
+    r = cur.fetchall(); conn.close(); return r
+
+
+def save_feedback(uid, title, author, genre, rating, note=None):
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT id FROM feedback WHERE user_id = ? AND lower(title) = ?', (uid, title.lower()))
     row = cur.fetchone()
-    conn.close()
-    return row
+    if row:
+        if note is None:
+            cur.execute('UPDATE feedback SET rating = ?, author = ?, genre = ? WHERE id = ?', (rating, author, genre, row['id']))
+        else:
+            cur.execute('UPDATE feedback SET rating = ?, author = ?, genre = ?, note = ? WHERE id = ?', (rating, author, genre, note, row['id']))
+    else:
+        cur.execute('INSERT INTO feedback (user_id, title, author, genre, rating, note) VALUES (?, ?, ?, ?, ?, ?)',
+                    (uid, title, author, genre, rating, note or ''))
+    conn.commit(); conn.close()
 
 
-def get_user_books(user_id):
-    conn = get_connection()
-    cur = conn.cursor()
-    cur.execute('SELECT * FROM user_books WHERE user_id = ? ORDER BY id', (user_id,))
-    rows = cur.fetchall()
-    conn.close()
-    return rows
+def get_profile(uid):
+    p = {'liked_authors': set(), 'disliked_authors': set(), 'liked_genres': set(), 'disliked_genres': set(), 'disliked_titles': set()}
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT * FROM feedback WHERE user_id = ?', (uid,))
+    for r in cur.fetchall():
+        a = (r['author'] or '').lower(); g = (r['genre'] or '').lower(); t = (r['title'] or '').lower()
+        if r['rating'] >= 4:
+            if a: p['liked_authors'].add(a)
+            if g: p['liked_genres'].add(g)
+        elif r['rating'] <= 2:
+            if t: p['disliked_titles'].add(t)
+            if r['rating'] <= 1:
+                if a: p['disliked_authors'].add(a)
+                if g: p['disliked_genres'].add(g)
+    conn.close(); return p
 
 
-# === ТЕКСТЫ И КЛАВИАТУРЫ ===
+def score_book(b, p):
+    s = 0
+    a = (b.get('author') or '').lower(); g = (b.get('genre') or '').lower()
+    if a in p['liked_authors']: s += 3
+    if g in p['liked_genres']: s += 2
+    if a in p['disliked_authors']: s -= 5
+    if g in p['disliked_genres']: s -= 3
+    return s
 
-def format_days(days_str):
-    if not days_str or 'everyday' in days_str:
-        return 'каждый день'
-    parts = [DAY_NAMES.get(d, d) for d in days_str.split(',') if d]
-    return ', '.join(parts)
+
+def format_days(d):
+    if not d or 'everyday' in d: return 'каждый день'
+    return ', '.join(DAY_NAMES.get(x, x) for x in d.split(',') if x)
 
 
 def build_plan_text(user, books):
-    lines = [
-        '📋 Твой план на 2027 год:',
-        '',
-        f"🎯 Цель: {user['goal_books']} книг",
-        f"⏰ Напоминания: {format_days(user['reminder_days'])} в {user['reminder_time']} (по Москве)",
-        '',
-        '📚 Книги в плане:',
-    ]
+    lines = ['📋 Твой план на 2027 год:', '', f"🎯 Цель: {user['goal_books']} книг",
+             f"⏰ Напоминания: {format_days(user['reminder_days'])} в {user['reminder_time']} (по Москве)", '', '📚 Книги в плане:']
     if not books:
-        lines.append('Пока пусто. Добавь книгу: /add Название книги')
+        lines.append('Пока пусто. Добавь: /add Название')
     else:
-        status_map = {'want_to_read': '📌 хочу прочитать', 'reading': '📖 читаю', 'finished': '✅ прочитано'}
+        sm = {'want_to_read': '📌 хочу прочитать', 'reading': '📖 читаю', 'finished': '✅ прочитано'}
         for i, b in enumerate(books, 1):
-            status = status_map.get(b['status'], b['status'])
-            pages = f" ({b['total_pages']} стр.)" if b['total_pages'] else ''
-            lines.append(f"{i}. {b['title']} — {b['author']}{pages} [{status}]")
+            pg = f" ({b['total_pages']} стр.)" if b['total_pages'] else ''
+            lines.append(f"{i}. {b['title']} — {b['author']}{pg} [{sm.get(b['status'], b['status'])}]")
     return '\n'.join(lines)
 
 
-def get_genres_keyboard(selected):
-    builder = InlineKeyboardBuilder()
-    for code, g in GENRES.items():
-        text = ('✅ ' + g['label']) if code in selected else g['label']
-        builder.button(text=text, callback_data=f'genre_{code}')
-    builder.adjust(2)
-    builder.row(InlineKeyboardButton(text='➡️ Готово, дальше', callback_data='genres_done'))
-    return builder.as_markup()
+def get_genres_keyboard(sel):
+    b = InlineKeyboardBuilder()
+    for c, g in GENRES.items():
+        b.button(text=('✅ ' + g['label']) if c in sel else g['label'], callback_data=f'genre_{c}')
+    b.adjust(2)
+    b.row(InlineKeyboardButton(text='➡️ Готово, дальше', callback_data='genres_done'))
+    return b.as_markup()
 
 
-def get_filtered(items, filter_code):
-    if filter_code == 'all':
-        return items
-    return [b for b in items if b.get('genre') == filter_code]
+def get_filtered(items, code):
+    return items if code == 'all' else [x for x in items if x.get('genre') == code]
 
 
-def plan_page_text(filtered, page, total, goal, filter_label):
-    total_pages = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
-    start = page * PAGE_SIZE
-    chunk = filtered[start:start + PAGE_SIZE]
-    lines = [
-        f'📚 Твой список на год: {total} книг (цель {goal}).',
-        f'Жанр: {filter_label} · страница {page + 1}/{total_pages}',
-        '',
-    ]
+def plan_page_text(filtered, page, total, goal, label):
+    tp = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
+    chunk = filtered[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
+    lines = [f'📚 Твой список на год: {total} книг (цель {goal}).', f'Жанр: {label} · страница {page + 1}/{tp}', '']
     if not chunk:
-        lines.append('В этом жанре пусто — выбери другой кнопкой выше.')
-    for i, b in enumerate(chunk, start=start):
-        pages = b['pages'] if b['pages'] else '?'
-        genre_label = GENRES.get(b.get('genre', ''), {}).get('label', '')
-        lines.append(f"{i + 1}. {b['title']} — {b['author']}, {pages} стр. {genre_label}")
-    lines.append('')
-    lines.append('Жми ❌ на книге — уберу её и сразу предложу другую взамен.')
+        lines.append('В этом жанре пусто — выбери другой.')
+    for i, b in enumerate(chunk, start=page * PAGE_SIZE):
+        gl = GENRES.get(b.get('genre', ''), {}).get('label', '')
+        lines.append(f"{i + 1}. {b['title']} — {b['author']}, {b['pages'] or '?'} стр. {gl}")
+    lines += ['', 'Жми ❌ — уберу и предложу другую (с учётом твоих оценок).']
     return '\n'.join(lines)
 
 
-def get_plan_keyboard(plan, page, genres, filter_code):
-    filtered = get_filtered(plan, filter_code)
-    total_pages = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
-    page = min(page, total_pages - 1)
-    start = page * PAGE_SIZE
-    chunk = filtered[start:start + PAGE_SIZE]
-    builder = InlineKeyboardBuilder()
-    chips = [InlineKeyboardButton(
-        text=('🔘 Все' if filter_code == 'all' else 'Все'),
-        callback_data='filter_all'
-    )]
-    for code in genres:
-        label = GENRES[code]['label']
-        text = ('🔘 ' + label) if filter_code == code else label
-        chips.append(InlineKeyboardButton(text=text, callback_data=f'filter_{code}'))
+def get_plan_keyboard(plan, page, genres, code):
+    filtered = get_filtered(plan, code)
+    tp = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = min(page, tp - 1)
+    chunk = filtered[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
+    b = InlineKeyboardBuilder()
+    chips = [InlineKeyboardButton(text=('🔘 Все' if code == 'all' else 'Все'), callback_data='filter_all')]
+    for c in genres:
+        chips.append(InlineKeyboardButton(text=('🔘 ' + GENRES[c]['label']) if code == c else GENRES[c]['label'], callback_data=f'filter_{c}'))
     for i in range(0, len(chips), 3):
-        builder.row(*chips[i:i + 3])
-    for i, book in enumerate(chunk, start=start):
-        builder.row(InlineKeyboardButton(
-            text=f'❌ {i + 1}. {book["title"][:35]}',
-            callback_data=f'drop_{i}'
-        ))
-    if total_pages > 1:
-        builder.row(
-            InlineKeyboardButton(text='⬅️', callback_data='page_prev'),
-            InlineKeyboardButton(text=f'{page + 1}/{total_pages}', callback_data='page_noop'),
-            InlineKeyboardButton(text='➡️', callback_data='page_next'),
-        )
-    builder.row(InlineKeyboardButton(text='🔄 Заменить всю страницу', callback_data='swap_page'))
-    builder.row(InlineKeyboardButton(text=f'✅ Сохранить список ({len(plan)})', callback_data='plan_done'))
-    return builder.as_markup()
+        b.row(*chips[i:i + 3])
+    for i, bk in enumerate(chunk, start=page * PAGE_SIZE):
+        b.row(InlineKeyboardButton(text=f'❌ {i + 1}. {bk["title"][:26]} — {bk["author"][:18]}', callback_data=f'drop_{i}'))
+    if tp > 1:
+        b.row(InlineKeyboardButton(text='⬅️', callback_data='page_prev'),
+              InlineKeyboardButton(text=f'{page + 1}/{tp}', callback_data='page_noop'),
+              InlineKeyboardButton(text='➡️', callback_data='page_next'))
+    b.row(InlineKeyboardButton(text='🔄 Заменить всю страницу', callback_data='swap_page'))
+    b.row(InlineKeyboardButton(text=f'✅ Сохранить список ({len(plan)})', callback_data='plan_done'))
+    return b.as_markup()
 
 
-def get_days_keyboard(selected_days=None):
-    if selected_days is None:
-        selected_days = []
-    days = [('Пн', 'mon'), ('Вт', 'tue'), ('Ср', 'wed'), ('Чт', 'thu'),
-            ('Пт', 'fri'), ('Сб', 'sat'), ('Вс', 'sun')]
-    builder = InlineKeyboardBuilder()
-    for text, code in days:
-        btn_text = f'✅ {text}' if code in selected_days else text
-        builder.button(text=btn_text, callback_data=f'day_{code}')
-    everyday_text = '✅ Каждый день' if 'everyday' in selected_days else 'Каждый день'
-    builder.button(text=everyday_text, callback_data='day_everyday')
-    builder.button(text='💾 Сохранить и далее', callback_data='days_done')
-    builder.adjust(4, 3, 1, 1)
-    return builder.as_markup()
+def get_days_keyboard(sel=None):
+    sel = sel or []
+    b = InlineKeyboardBuilder()
+    for t, c in [('Пн', 'mon'), ('Вт', 'tue'), ('Ср', 'wed'), ('Чт', 'thu'), ('Пт', 'fri'), ('Сб', 'sat'), ('Вс', 'sun')]:
+        b.button(text=f'✅ {t}' if c in sel else t, callback_data=f'day_{c}')
+    b.button(text='✅ Каждый день' if 'everyday' in sel else 'Каждый день', callback_data='day_everyday')
+    b.button(text='💾 Сохранить и далее', callback_data='days_done')
+    b.adjust(4, 3, 1, 1)
+    return b.as_markup()
 
 
 def get_read_keyboard(books):
-    builder = InlineKeyboardBuilder()
-    for b in books:
-        builder.button(text=f'📖 {b["title"][:40]}', callback_data=f'read_{b["id"]}')
-    builder.button(text='⏭ Выберу позже', callback_data='read_later')
-    builder.adjust(1)
-    return builder.as_markup()
+    b = InlineKeyboardBuilder()
+    for x in books:
+        b.button(text=f'📖 {x["title"][:30]} — {x["author"][:18]}', callback_data=f'read_{x["id"]}')
+    b.button(text='⏭ Выберу позже', callback_data='read_later')
+    b.adjust(1)
+    return b.as_markup()
 
 
-# === ПОИСК И ПОДБОРКА ===
+def get_rate_list_keyboard(books):
+    b = InlineKeyboardBuilder()
+    for x in books:
+        b.button(text=f'⭐ {x["title"][:32]} — {x["author"][:16]}', callback_data=f'rate_{x["id"]}')
+    b.adjust(1)
+    return b.as_markup()
+
+
+def get_rating_keyboard(bid):
+    b = InlineKeyboardBuilder()
+    b.row(*[InlineKeyboardButton(text=f'⭐{n}', callback_data=f'rating_{bid}_{n}') for n in (1, 2, 3, 4, 5)])
+    b.row(InlineKeyboardButton(text='👍 Очень нравится', callback_data=f'rating_{bid}_5'),
+          InlineKeyboardButton(text='👎 Не моё', callback_data=f'rating_{bid}_1'))
+    return b.as_markup()
+
 
 async def search_books(query, max_results=10, start_index=0):
     url = 'https://www.googleapis.com/books/v1/volumes'
     params = {'q': query, 'maxResults': max_results, 'startIndex': start_index, 'langRestrict': 'ru'}
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                data = await resp.json()
-        books = []
-        for item in data.get('items', []):
-            info = item.get('volumeInfo', {})
-            books.append({
-                'title': info.get('title', 'Без названия'),
-                'author': ', '.join(info.get('authors', ['Неизвестно'])),
-                'pages': info.get('pageCount', 0),
-            })
-        return books
+        async with aiohttp.ClientSession() as s:
+            async with s.get(url, params=params, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                data = await r.json()
+        out = []
+        for it in data.get('items', []):
+            v = it.get('volumeInfo', {})
+            out.append({'title': v.get('title', 'Без названия'), 'author': ', '.join(v.get('authors', ['Неизвестно'])), 'pages': v.get('pageCount', 0)})
+        return out
     except Exception as e:
-        logging.error(f'Ошибка поиска книг: {e}')
-        return []
+        logging.error(f'Поиск: {e}'); return []
 
 
-async def build_candidate_pool(genres, favorites, goal):
+def favorite_hints(favorites):
+    favs = [t.strip().lower() for t in favorites.split(',') if t.strip()]
+    au, ge = set(), set()
+    for b in CATALOG:
+        tl = b['title'].lower()
+        for f in favs:
+            if f and (f in tl or tl in f):
+                au.add(b['author']); ge.add(b['genre'])
+    return au, ge
+
+
+async def build_candidate_pool(genres, favorites, authors, goal, profile):
     fav_set = {t.strip().lower() for t in favorites.split(',') if t.strip()}
-    pool = []
-    seen = set()
-    target = min(max(goal * 3, 30), 100)
+    author_list = [a.strip().lower() for a in authors.split(',') if a.strip()]
+    fav_authors, fav_genres = favorite_hints(favorites)
+    all_authors = fav_authors | {b['author'] for b in CATALOG if any(a in b['author'].lower() for a in author_list)}
+    seen, pool = set(), []
 
-    # Google Books: листаем вглубь по каждому жанру
-    for code in genres[:4]:
-        for start in (0, 10, 20):
-            found = await search_books(GENRES[code]['query'], max_results=10, start_index=start)
-            for b in found:
-                key = b['title'].lower()
-                if key not in seen and key not in fav_set:
-                    seen.add(key)
-                    b['genre'] = code
-                    pool.append(b)
-            if len(pool) >= target:
-                break
-        if len(pool) >= target:
-            break
+    def add(b):
+        k = b['title'].lower()
+        if k not in seen and k not in fav_set and k not in profile['disliked_titles']:
+            seen.add(k); pool.append(b)
 
-    # Кураторский запас по выбранным жанрам
-    for code in genres:
-        for b in GENRES[code]['books']:
-            key = b['title'].lower()
-            if key not in seen and key not in fav_set:
-                seen.add(key)
-                bb = dict(b)
-                bb['genre'] = code
-                pool.append(bb)
-
-    # Если меньше цели — добор из остальных жанров
-    if len(pool) < goal:
-        for code, g in GENRES.items():
-            for b in g['books']:
-                if len(pool) >= goal:
-                    break
-                key = b['title'].lower()
-                if key not in seen and key not in fav_set:
-                    seen.add(key)
-                    bb = dict(b)
-                    bb['genre'] = code
-                    pool.append(bb)
-            if len(pool) >= goal:
-                break
-
-    random.shuffle(pool)
+    t0 = [b for b in CATALOG if b['author'] in all_authors]
+    t1 = [b for b in CATALOG if b['genre'] in genres and b['genre'] in fav_genres]
+    t2 = [b for b in CATALOG if b['genre'] in genres]
+    t3 = [b for b in CATALOG if b['genre'] not in genres]
+    for tier in (t0, t1, t2, t3):
+        random.shuffle(tier)
+        for b in tier: add(b)
+    for code in genres[:3]:
+        for vi in (0, 1):
+            for b in await search_books(GENRE_VARIANTS[code][vi], 10, vi * 10):
+                b['genre'] = code; add(b)
+            OFFSETS[(code, vi)] = vi * 10 + 10
+    for a in author_list[:2]:
+        for b in await search_books(f'inauthor:{a}', 10):
+            b['genre'] = ''; add(b)
+    pool.sort(key=lambda b: (-score_book(b, profile), random.random()))
     return pool
 
 
-async def fetch_more(state: FSMContext, genre_code=None):
-    """Докачивает новые варианты из Google, когда запас иссяк."""
+async def fetch_more(state, genre_code=None):
     data = await state.get_data()
-    genres = data.get('genres', [])
-    offsets = data.get('offsets', {})
-    pool = data.get('candidates', [])
+    genres = data.get('genres', []); pool = data.get('candidates', [])
     seen = {b['title'].lower() for b in pool}
-    codes = [genre_code] if genre_code and genre_code in GENRES else genres[:1]
+    codes = [genre_code] if genre_code in GENRES else genres[:1]
     added = 0
     for code in codes:
-        start = offsets.get(code, 30)
-        found = await search_books(GENRES[code]['query'], max_results=10, start_index=start)
-        offsets[code] = start + 10
-        for b in found:
-            key = b['title'].lower()
-            if key not in seen:
-                seen.add(key)
-                b['genre'] = code
-                pool.append(b)
-                added += 1
-    await state.update_data(candidates=pool, offsets=offsets)
+        for vi in range(4):
+            key = (code, vi); start = OFFSETS.get(key, vi * 10)
+            for b in await search_books(GENRE_VARIANTS[code][vi], 10, start):
+                k = b['title'].lower()
+                if k not in seen:
+                    seen.add(k); b['genre'] = code; pool.append(b); added += 1
+            OFFSETS[key] = start + 10
+            if added >= 10: break
+    await state.update_data(candidates=pool)
     return added
 
 
-def pick_replacement(pool, plan, rejected, genre=None):
-    taken = {b['title'].lower() for b in plan} | {t.lower() for t in rejected}
-    available = [b for b in pool if b['title'].lower() not in taken]
+async def suggest_batch(uid, profile, genres):
+    out, seen = [], {b['title'].lower() for b in get_user_books(uid)}
+    for code in list(genres)[:3]:
+        for vi in range(4):
+            key = (code, vi); start = OFFSETS.get(key, vi * 10)
+            for b in await search_books(GENRE_VARIANTS[code][vi], 10, start):
+                k = b['title'].lower()
+                if k not in seen and k not in profile['disliked_titles']:
+                    seen.add(k); b['genre'] = code; out.append(b)
+            OFFSETS[key] = start + 10
+            if len(out) >= 8: break
+        if len(out) >= 8: break
+    out.sort(key=lambda b: (-score_book(b, profile), random.random()))
+    SUGGEST_CACHE[uid] = out
+    return out
+
+
+def pick_replacement(pool, plan, rejected, genre, profile):
+    taken = {b['title'].lower() for b in plan} | {t.lower() for t in rejected} | profile['disliked_titles']
+    avail = [b for b in pool if b['title'].lower() not in taken and score_book(b, profile) > -4]
+    avail.sort(key=lambda b: (-score_book(b, profile), random.random()))
     if genre:
-        same = [b for b in available if b.get('genre') == genre]
-        if same:
-            return random.choice(same)
-    if available:
-        return random.choice(available)
-    return None
+        same = [b for b in avail if b.get('genre') == genre]
+        if same: return same[0]
+    return avail[0] if avail else None
 
 
-async def start_onboarding(message: Message, state: FSMContext):
+async def start_onboarding(message, state):
     await state.clear()
-    await message.answer(
-        '👋 Привет! Я помогу тебе читать осознанно в 2027 году.\n\n'
-        'Для начала расскажи: какие 3-5 книг тебе больше всего понравились? '
-        '(Напиши названия через запятую)'
-    )
+    await message.answer('👋 Привет! Я помогу читать осознанно в 2027.\nКакие 3-5 книг тебе больше всего понравились? (через запятую)')
     await state.set_state(OnboardingState.waiting_for_favorites)
 
 
-# === КОМАНДЫ ===
+async def ask_genres(message, state):
+    await message.answer('🎭 Какие жанры хочешь читать?\nОтметь несколько, потом «Готово»:', reply_markup=get_genres_keyboard([]))
+    await state.set_state(OnboardingState.choosing_genres)
+
 
 @dp.message(Command('start'))
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
-    user = get_user(message.from_user.id)
-    if user:
-        books = get_user_books(message.from_user.id)
-        await message.answer(
-            build_plan_text(user, books) +
-            '\n\nКоманды:\n/choose — выбрать, что читать\n/reading — что читаю сейчас\n'
-            '/add Название — добавить книгу\n/plan — показать план\n/reset — настроить заново'
-        )
+    u = get_user(message.from_user.id)
+    if u:
+        await message.answer(build_plan_text(u, get_user_books(u['id'])) +
+                             '\n\nКоманды:\n/choose — что читать\n/reading — читаю сейчас\n/rate — оценить книгу\n/suggest — подобрать новое по вкусу\n/add Название — добавить\n/plan — план\n/reset — заново')
     else:
         await start_onboarding(message, state)
 
 
 @dp.message(Command('plan'))
 async def cmd_plan(message: Message):
-    user = get_user(message.from_user.id)
-    if not user:
-        await message.answer('Я тебя ещё не знаю. Напиши /start, чтобы настроить план.')
-        return
-    books = get_user_books(message.from_user.id)
-    await message.answer(build_plan_text(user, books))
+    u = get_user(message.from_user.id)
+    if not u: await message.answer('Напиши /start.'); return
+    await message.answer(build_plan_text(u, get_user_books(u['id'])))
 
 
 @dp.message(Command('reset'))
 async def cmd_reset(message: Message, state: FSMContext):
-    user_id = message.from_user.id
-    conn = get_connection()
-    cur = conn.cursor()
-    cur.execute('DELETE FROM user_books WHERE user_id = ?', (user_id,))
-    cur.execute('DELETE FROM users WHERE id = ?', (user_id,))
-    conn.commit()
-    conn.close()
-    await message.answer('🔄 Старые настройки удалены. Настраиваем заново!')
+    uid = message.from_user.id
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('DELETE FROM user_books WHERE user_id = ?', (uid,))
+    cur.execute('DELETE FROM users WHERE id = ?', (uid,))
+    conn.commit(); conn.close()
+    await message.answer('🔄 Настройки сброшены (оценки сохранены). Настраиваем заново!')
     await start_onboarding(message, state)
 
 
 @dp.message(Command('add'))
 async def cmd_add(message: Message):
-    user = get_user(message.from_user.id)
-    if not user:
-        await message.answer('Сначала напиши /start, чтобы я тебя запомнил.')
-        return
-    query = message.text.partition(' ')[2].strip()
-    if not query:
-        await message.answer('Напиши так: /add Название книги')
-        return
-    await message.answer('🔍 Ищу книгу...')
-    results = await search_books(query, max_results=1)
-    if results:
-        book = results[0]
-    else:
-        book = {'title': query, 'author': 'Неизвестно', 'pages': 0}
-    conn = get_connection()
-    cur = conn.cursor()
-    cur.execute(
-        'INSERT INTO user_books (user_id, title, author, total_pages, status) VALUES (?, ?, ?, ?, ?)',
-        (message.from_user.id, book['title'], book['author'], book.get('pages', 0), 'want_to_read')
-    )
-    conn.commit()
-    conn.close()
-    pages = f", {book['pages']} стр." if book.get('pages') else ''
-    await message.answer(f"📌 Добавил в план: {book['title']} — {book['author']}{pages}\n\nПроверь список: /plan")
+    uid = message.from_user.id
+    if not get_user(uid): await message.answer('Сначала /start.'); return
+    q = message.text.partition(' ')[2].strip()
+    if not q: await message.answer('Формат: /add Название'); return
+    await message.answer('🔍 Ищу в интернете...')
+    res = await search_books(q, 1)
+    book = res[0] if res else {'title': q, 'author': 'Неизвестно', 'pages': 0}
+    genre = next((b['genre'] for b in CATALOG if b['title'].lower() == book['title'].lower()), '')
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('INSERT INTO user_books (user_id, title, author, genre, total_pages, status) VALUES (?, ?, ?, ?, ?, ?)',
+                (uid, book['title'], book['author'], genre, book.get('pages', 0), 'want_to_read'))
+    conn.commit(); conn.close()
+    await message.answer(f"📌 Добавил: {book['title']} — {book['author']}\n\nПроверь: /plan")
 
 
 @dp.message(Command('choose'))
 async def cmd_choose(message: Message):
-    user = get_user(message.from_user.id)
-    if not user:
-        await message.answer('Сначала напиши /start.')
-        return
-    books = [b for b in get_user_books(message.from_user.id) if b['status'] != 'finished']
-    if not books:
-        await message.answer('В плане нет книг. Добавь: /add Название книги')
-        return
+    uid = message.from_user.id
+    if not get_user(uid): await message.answer('Сначала /start.'); return
+    books = [b for b in get_user_books(uid) if b['status'] != 'finished']
+    if not books: await message.answer('Пусто. Добавь: /add Название'); return
     await message.answer('📖 Что начнём читать?', reply_markup=get_read_keyboard(books))
 
 
 @dp.message(Command('reading'))
 async def cmd_reading(message: Message):
     books = [b for b in get_user_books(message.from_user.id) if b['status'] == 'reading']
-    if not books:
-        await message.answer('Сейчас ты ничего не читаешь. Выбери книгу: /choose')
-        return
+    if not books: await message.answer('Ничего не читаешь. Выбери: /choose'); return
     lines = ['📖 Сейчас читаешь:']
     for b in books:
-        pages = f" — стр. {b['current_page']} из {b['total_pages']}" if b['total_pages'] else ''
-        lines.append(f"• {b['title']} — {b['author']}{pages}")
+        p = f" — стр. {b['current_page']} из {b['total_pages']}" if b['total_pages'] else ''
+        lines.append(f"• {b['title']} — {b['author']}{p}")
     await message.answer('\n'.join(lines))
 
 
-# === ВЫБОР "ЧТО ЧИТАТЬ" ===
+@dp.message(Command('rate'))
+async def cmd_rate(message: Message, state: FSMContext):
+    uid = message.from_user.id
+    books = get_user_books(uid)
+    if not books: await message.answer('Пока нечего оценивать. Добавь книгу: /add'); return
+    await state.set_state(RatingState.choosing_book)
+    await message.answer('⭐ Какую книгу оценим? Выбери:', reply_markup=get_rate_list_keyboard(books))
+
+
+@dp.callback_query(RatingState.choosing_book, F.data.startswith('rate_'))
+async def rate_pick(callback: CallbackQuery, state: FSMContext):
+    bid = int(callback.data.split('_')[1])
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT * FROM user_books WHERE id = ? AND user_id = ?', (bid, callback.from_user.id))
+    bk = cur.fetchone(); conn.close()
+    if not bk: await callback.answer('Не найдено'); return
+    await state.update_data(rate_id=bid, rate_title=bk['title'], rate_author=bk['author'], rate_genre=bk['genre'])
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer(f'Оцени: {bk["title"]} — {bk["author"]}', reply_markup=get_rating_keyboard(bid))
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith('rating_'))
+async def rating_set(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split('_')
+    bid = int(parts[1]); rating = int(parts[2])
+    data = await state.get_data()
+    save_feedback(callback.from_user.id, data.get('rate_title', ''), data.get('rate_author', ''), data.get('rate_genre', ''), rating)
+    await callback.message.edit_reply_markup(reply_markup=None)
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text='⏭ Без комментария', callback_data='no_comment'))
+    await state.set_state(RatingState.waiting_comment)
+    await callback.message.answer(f'Сохранил оценку {rating}/5. Пара слов, почему? (или жми «Без комментария»)', reply_markup=b.as_markup())
+    await callback.answer('Оценка сохранена ✅')
+
+
+@dp.callback_query(RatingState.waiting_comment, F.data == 'no_comment')
+async def no_comment(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer('Готово! Учту вкус в будущих подборках. /suggest — посмотреть новое под твой вкус.')
+    await callback.answer()
+
+
+@dp.message(RatingState.waiting_comment)
+async def rate_comment(message: Message, state: FSMContext):
+    data = await state.get_data()
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT rating FROM feedback WHERE user_id = ? AND lower(title) = ?', (message.from_user.id, (data.get('rate_title') or '').lower()))
+    r = cur.fetchone()
+    save_feedback(message.from_user.id, data.get('rate_title', ''), data.get('rate_author', ''), data.get('rate_genre', ''), r['rating'] if r else 3, message.text)
+    conn.close()
+    await state.clear()
+    await message.answer('Спасибо за отзыв! Учту в подборках. /suggest — новое под твой вкус.')
+
+
+@dp.message(Command('suggest'))
+async def cmd_suggest(message: Message):
+    uid = message.from_user.id
+    u = get_user(uid)
+    if not u: await message.answer('Сначала /start.'); return
+    profile = get_profile(uid)
+    genres = {b['genre'] for b in get_user_books(uid) if b['genre']} | profile['liked_genres']
+    if not genres: genres = set(GENRES.keys())
+    await message.answer('🔎 Ищу в интернете под твой вкус...')
+    batch = await suggest_batch(uid, profile, genres)
+    if not batch: await message.answer('Пока ничего нового не нашёл. Попробуй позже.'); return
+    b = InlineKeyboardBuilder()
+    for i, x in enumerate(batch[:5]):
+        b.row(InlineKeyboardButton(text=f'➕ {x["title"][:30]} — {x["author"][:16]}', callback_data=f'sugg_{i}'))
+    b.row(InlineKeyboardButton(text='🔄 Ещё варианты', callback_data='sugg_more'))
+    await message.answer('Вот что подходит под твои оценки:', reply_markup=b.as_markup())
+
+
+@dp.callback_query(F.data == 'sugg_more')
+async def sugg_more(callback: CallbackQuery):
+    uid = callback.from_user.id
+    profile = get_profile(uid)
+    genres = {b['genre'] for b in get_user_books(uid) if b['genre']} | profile['liked_genres'] or set(GENRES.keys())
+    batch = await suggest_batch(uid, profile, genres)
+    if not batch: await callback.answer('Больше не нашёл'); return
+    b = InlineKeyboardBuilder()
+    for i, x in enumerate(batch[:5]):
+        b.row(InlineKeyboardButton(text=f'➕ {x["title"][:30]} — {x["author"][:16]}', callback_data=f'sugg_{i}'))
+    b.row(InlineKeyboardButton(text='🔄 Ещё варианты', callback_data='sugg_more'))
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer('Ещё варианты под твой вкус:', reply_markup=b.as_markup())
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith('sugg_'))
+async def sugg_add(callback: CallbackQuery):
+    i = int(callback.data.split('_')[1])
+    uid = callback.from_user.id
+    batch = SUGGEST_CACHE.get(uid, [])
+    if i >= len(batch): await callback.answer('Устарело'); return
+    x = batch.pop(i)
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('INSERT INTO user_books (user_id, title, author, genre, total_pages, status) VALUES (?, ?, ?, ?, ?, ?)',
+                (uid, x['title'], x['author'], x.get('genre', ''), x.get('pages', 0), 'want_to_read'))
+    conn.commit(); conn.close()
+    await callback.answer(f'Добавил: {x["title"][:40]}')
+
 
 @dp.callback_query(F.data == 'read_later')
 async def read_later(callback: CallbackQuery):
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer('Хорошо! Когда решишь — напиши /choose')
+    await callback.message.answer('Ок! Когда решишь — /choose')
     await callback.answer()
 
 
 @dp.callback_query(F.data.startswith('read_'))
 async def read_book(callback: CallbackQuery):
-    book_id = int(callback.data.split('_')[1])
-    user_id = callback.from_user.id
-    conn = get_connection()
-    cur = conn.cursor()
-    cur.execute('SELECT * FROM user_books WHERE id = ? AND user_id = ?', (book_id, user_id))
-    book = cur.fetchone()
-    if not book:
-        conn.close()
-        await callback.answer('Книга не найдена', show_alert=True)
-        return
-    cur.execute("UPDATE user_books SET status = 'reading' WHERE id = ?", (book_id,))
-    conn.commit()
-    conn.close()
+    bid = int(callback.data.split('_')[1]); uid = callback.from_user.id
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT * FROM user_books WHERE id = ? AND user_id = ?', (bid, uid))
+    bk = cur.fetchone()
+    if not bk: conn.close(); await callback.answer('Не найдено'); return
+    cur.execute("UPDATE user_books SET status = 'reading' WHERE id = ?", (bid,))
+    conn.commit(); conn.close()
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer(
-        f"📖 Отлично! Читаем: {book['title']} — {book['author']}.\n\n"
-        'В любой момент: /reading — что читаю, /choose — сменить книгу.'
-    )
-    await callback.answer('Записал: читаю ✅')
+    await callback.message.answer(f"📖 Читаем: {bk['title']} — {bk['author']}.\n/reading, /choose, /rate — когда закончишь.")
+    await callback.answer('Читаю ✅')
 
-
-# === ОНБОРДИНГ ===
 
 @dp.message(OnboardingState.waiting_for_favorites)
 async def process_favorites(message: Message, state: FSMContext):
-    if not message.text:
-        return
+    if not message.text: return
     await state.update_data(favorites=message.text)
-    await message.answer(
-        'Отличный выбор! 📚\n\n'
-        '🎭 Какие жанры хочешь читать в 2027 году?\n'
-        'Отметь один или несколько, потом жми «Готово»:',
-        reply_markup=get_genres_keyboard([])
-    )
-    await state.set_state(OnboardingState.choosing_genres)
+    b = InlineKeyboardBuilder(); b.row(InlineKeyboardButton(text='⏭ Пропустить', callback_data='authors_skip'))
+    await message.answer('✍️ Любимые авторы (через запятую) или «Пропустить»:', reply_markup=b.as_markup())
+    await state.set_state(OnboardingState.waiting_for_authors)
+
+
+@dp.callback_query(OnboardingState.waiting_for_authors, F.data == 'authors_skip')
+async def authors_skip(callback: CallbackQuery, state: FSMContext):
+    await state.update_data(authors='')
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await ask_genres(callback.message, state); await callback.answer()
+
+
+@dp.message(OnboardingState.waiting_for_authors)
+async def process_authors(message: Message, state: FSMContext):
+    if not message.text: return
+    await state.update_data(authors=message.text)
+    await ask_genres(message, state)
 
 
 @dp.callback_query(OnboardingState.choosing_genres)
-async def process_genre_selection(callback: CallbackQuery, state: FSMContext):
-    data = await state.get_data()
-    selected = data.get('genres', [])
-    action = callback.data
-
-    if action == 'genres_done':
-        if not selected:
-            await callback.answer('Выбери хотя бы один жанр!', show_alert=True)
-            return
-        await state.update_data(genres=selected)
+async def genre_sel(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data(); sel = data.get('genres', [])
+    if callback.data == 'genres_done':
+        if not sel: await callback.answer('Выбери жанр!', show_alert=True); return
+        await state.update_data(genres=sel)
         await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.message.answer(
-            '🎯 Сколько книг хочешь прочитать за 2027 год?\n'
-            'Напиши число (например: 12). Я сразу соберу список из этого количества.'
-        )
-        await state.set_state(OnboardingState.waiting_for_goal)
-        await callback.answer()
-        return
-
-    code = action.split('_')[1]
-    if code in selected:
-        selected.remove(code)
-    else:
-        selected.append(code)
-    await state.update_data(genres=selected)
-    await callback.message.edit_reply_markup(reply_markup=get_genres_keyboard(selected))
-    await callback.answer()
+        await callback.message.answer('🎯 Сколько книг за 2027 год? (число)')
+        await state.set_state(OnboardingState.waiting_for_goal); await callback.answer(); return
+    c = callback.data.split('_')[1]
+    sel.remove(c) if c in sel else sel.append(c)
+    await state.update_data(genres=sel)
+    await callback.message.edit_reply_markup(reply_markup=get_genres_keyboard(sel)); await callback.answer()
 
 
 @dp.message(OnboardingState.waiting_for_goal)
 async def process_goal(message: Message, state: FSMContext):
-    if not message.text:
-        return
+    if not message.text: return
     try:
         goal = int(message.text.strip())
-        if goal < 1 or goal > 365:
-            raise ValueError
+        if goal < 1 or goal > 365: raise ValueError
     except ValueError:
-        await message.answer('Введи число от 1 до 365. Сколько книг за год?')
-        return
+        await message.answer('Число от 1 до 365.'); return
     await state.update_data(goal_books=goal)
-    await message.answer('🔍 Собираю большой список по твоим жанрам, подожди немного...')
-
+    await message.answer('🔍 Собираю список из интернета и библиотеки под твой вкус...')
     data = await state.get_data()
-    genres = data.get('genres', [])
-    pool = await build_candidate_pool(genres, data.get('favorites', ''), goal)
+    profile = get_profile(message.from_user.id)
+    pool = await build_candidate_pool(data.get('genres', []), data.get('favorites', ''), data.get('authors', ''), goal, profile)
     plan = pool[:goal]
-
-    await state.update_data(candidates=pool, plan=plan, rejected=[], page=0, filter='all', offsets={})
+    await state.update_data(candidates=pool, plan=plan, rejected=[], page=0, filter='all')
     text = plan_page_text(plan, 0, len(plan), goal, 'Все жанры')
-    kb = get_plan_keyboard(plan, 0, genres, 'all')
-    if len(plan) < goal:
-        text += f'\n
+    if len(plan) < goal: text += f'\n\nПока {len(plan)} из {goal} — ❌/🔄 докачают ещё.'
+    await message.answer(text, reply_markup=get_plan_keyboard(plan, 0, data.get('genres', []), 'all'))
+    await state.set_state(OnboardingState.choosing_books)
+
+
+async def refresh_plan(callback, state):
+    data = await state.get_data()
+    plan = data.get('plan', []); page = data.get('page', 0); goal = data.get('goal_books', 12)
+    genres = data.get('genres', []); code = data.get('filter', 'all')
+    filtered = get_filtered(plan, code)
+    tp = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
+    if page > tp - 1: page = tp - 1; await state.update_data(page=page)
+    label = 'Все жанры' if code == 'all' else GENRES.get(code, {}).get('label', code)
+    try:
+        await callback.message.edit_text(plan_page_text(filtered, page, len(plan), goal, label), reply_markup=get_plan_keyboard(plan, page, genres, code))
+    except Exception: pass
+
+
+@dp.callback_query(OnboardingState.choosing_books, F.data.startswith('filter_'))
+async def books_filter(callback: CallbackQuery, state: FSMContext):
+    await state.update_data(filter=callback.data.split('_')[1], page=0)
+    await refresh_plan(callback, state); await callback.answer()
+
+
+@dp.callback_query(OnboardingState.choosing_books, F.data.in_({'page_prev', 'page_next', 'page_noop'}))
+async def page_nav(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    filtered = get_filtered(data.get('plan', []), data.get('filter', 'all'))
+    tp = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE); page = data.get('page', 0)
+    if callback.data == 'page_prev':
+        if page > 0: page -= 1
+        else: await callback.answer('Первая страница'); return
+    elif callback.data == 'page_next':
+        if page < tp - 1: page += 1
+        else: await callback.answer('Последняя страница'); return
+    await state.update_data(page=page)
+    await refresh_plan(callback, state); await callback.answer()
+
+
+@dp.callback_query(OnboardingState.choosing_books, F.data.startswith('drop_'))
+async def drop_book(callback: CallbackQuery, state: FSMContext):
+    uid = callback.from_user.id
+    data = await state.get_data()
+    plan = data.get('plan', []); pool = data.get('candidates', []); rejected = data.get('rejected', [])
+    profile = get_profile(uid)
+    filtered = get_filtered(plan, data.get('filter', 'all'))
+    idx = int(callback.data.split('_')[1])
+    if idx >= len(filtered): await callback.answer(); return
+    bk = filtered[idx]
+    ri = next((i for i, b in enumerate(plan) if b['title'] == bk['title']), None)
+    if ri is None: await callback.answer(); return
+    plan.pop(ri); rejected.append(bk['title'])
+    save_feedback(uid, bk['title'], bk['author'], bk.get('genre', ''), 2)
+    rep = pick_replacement(pool, plan, rejected, bk.get('genre'), profile)
+    if rep is None:
+        await fetch_more(state, bk.get('genre'))
+        pool = (await state.get_data()).get('candidates', pool)
+        rep = pick_replacement(pool, plan, rejected, bk.get('genre'), profile)
+    if rep:
+        plan.insert(ri, rep); note = f'Заменил на: {rep["title"][:30]} — {rep["author"][:18]}'
+    else:
+        note = 'Замен не осталось — список короче. /add поможет.'
+    await state.update_data(plan=plan, rejected=rejected, candidates=pool)
+    await refresh_plan(callback, state); await callback.answer(note)
+
+
+@dp.callback_query(OnboardingState.choosing_books, F.data == 'swap_page')
+async def swap_page(callback: CallbackQuery, state: FSMContext):
+    uid = callback.from_user.id
+    data = await state.get_data()
+    plan = data.get('plan', []); pool = data.get('candidates', []); rejected = data.get('rejected', [])
+    profile = get_profile(uid)
+    filtered = get_filtered(plan, data.get('filter', 'all'))
+    chunk = filtered[data.get('page', 0) * PAGE_SIZE:(data.get('page', 0) + 1) * PAGE_SIZE]
+    n = 0
+    for bk in chunk:
+        ri = next((i for i, b in enumerate(plan) if b['title'] == bk['title']), None)
+        if ri is None: continue
+        plan.pop(ri); rejected.append(bk['title'])
+        save_feedback(uid, bk['title'], bk['author'], bk.get('genre', ''), 2)
+        rep = pick_replacement(pool, plan, rejected, bk.get('genre'), profile)
+        if rep is None:
+            await fetch_more(state, bk.get('genre'))
+            pool = (await state.get_data()).get('candidates', pool)
+            rep = pick_replacement(pool, plan, rejected, bk.get('genre'), profile)
+        if rep: plan.insert(ri, rep); n += 1
+    await state.update_data(plan=plan, rejected=rejected, candidates=pool)
+    await refresh_plan(callback, state); await callback.answer(f'Заменил {n} 🔄')
+
+
+@dp.callback_query(OnboardingState.choosing_books, F.data == 'plan_done')
+async def plan_done(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data(); plan = data.get('plan', [])
+    if not plan: await callback.answer('Пусто — жми 🔄', show_alert=True); return
+    await state.update_data(selected_books=plan)
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer(f'📚 Готово: {len(plan)} книг.\n\n📅 В какие дни напоминать?', reply_markup=get_days_keyboard())
+    await state.set_state(OnboardingState.choosing_reminder_days); await callback.answer()
+
+
+@dp.callback_query(OnboardingState.choosing_reminder_days)
+async def day_sel(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data(); sel = data.get('reminder_days', []); a = callback.data
+    if a == 'day_everyday': sel = [] if 'everyday' in sel else ['everyday']
+    elif a == 'days_done':
+        if not sel: await callback.answer('Выбери день!', show_alert=True); return
+        await state.update_data(reminder_days=sel)
+        await callback.message.edit_reply_markup(reply_markup=None)
+        await callback.message.answer('⏰ Во сколько (по Москве, ЧЧ:ММ)?')
+        await state.set_state(OnboardingState.waiting_for_reminder_time); await callback.answer(); return
+    else:
+        c = a.split('_')[1]
+        if 'everyday' in sel: sel.remove('everyday')
+        sel.remove(c) if c in sel else sel.append(c)
+    await state.update_data(reminder_days=sel)
+    await callback.message.edit_reply_markup(reply_markup=get_days_keyboard(sel)); await callback.answer()
+
+
+@dp.message(OnboardingState.waiting_for_reminder_time)
+async def process_reminder(message: Message, state: FSMContext):
+    if not message.text: return
+    try: rt = datetime.strptime(message.text.strip(), '%H:%M').strftime('%H:%M')
+    except ValueError: await message.answer('Формат ЧЧ:ММ.'); return
+    data = await state.get_data(); uid = message.from_user.id
+    days = ','.join(data.get('reminder_days', ['everyday']))
+    genres = data.get('genres', [])
+    interests = ', '.join(GENRES[c]['label'] for c in genres if c in GENRES)
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('INSERT OR REPLACE INTO users (id, username, first_name, favorites, interests, goal_books, reminder_days, reminder_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                (uid, message.from_user.username or '', message.from_user.first_name or 'Друг', data.get('favorites', ''), interests, data.get('goal_books', 12), days, rt))
+    for bk in data.get('selected_books', []):
+        cur.execute('INSERT INTO user_books (user_id, title, author, genre, total_pages, status) VALUES (?, ?, ?, ?, ?, ?)',
+                    (uid, bk['title'], bk['author'], bk.get('genre', ''), bk.get('pages', 0), 'want_to_read'))
+    conn.commit(); conn.close(); await state.clear()
+    u = get_user(uid); books = get_user_books(uid)
+    await message.answer(f"🎉 Записал в базу!\n\n" + build_plan_text(u, books) + '\n\n/plan, /add, /rate, /suggest')
+    if books: await message.answer('📖 С чего начнём?', reply_markup=get_read_keyboard(books))
+
+
+async def send_daily_reminders():
+    while True:
+        now = datetime.now(timezone.utc) + timedelta(hours=MOSCOW_OFFSET)
+        ts, ds, date = now.strftime('%H:%M'), calendar.day_abbr[now.weekday()].lower(), now.strftime('%Y-%m-%d')
+        conn = get_connection(); cur = conn.cursor()
+        cur.execute('SELECT * FROM users WHERE reminder_time = ?', (ts,))
+        for u in cur.fetchall():
+            d = u['reminder_days'] or 'everyday'
+            if (('everyday' in d) or (ds in d.split(','))) and u['last_reminder_date'] != date:
+                try:
+                    await bot.send_message(u['id'], f"🌙 Привет, {u['first_name']}! Время почитать.\nЦель: {u['goal_books']} книг. 10 страниц сегодня — шаг вперёд. 📖")
+                    cur.execute('UPDATE users SET last_reminder_date = ? WHERE id = ?', (date, u['id'])); conn.commit()
+                except Exception as e: logging.error(e)
+        conn.close(); await asyncio.sleep(30)
+
+
+async def keep_alive():
+    await asyncio.sleep(60)
+    while True:
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.get(SERVICE_URL, timeout=aiohttp.ClientTimeout(total=30)) as r: logging.info(f'ping {r.status}')
+        except Exception as e: logging.warning(e)
+        await asyncio.sleep(600)
+
+
+async def run_polling():
+    try: await dp.start_polling(bot)
+    except Exception as e: logging.error(e)
+
+
+async def handle_root(request):
+    return web.Response(text='alive')
+
+
+async def main():
+    asyncio.create_task(send_daily_reminders()); asyncio.create_task(keep_alive()); asyncio.create_task(run_polling())
+    app = web.Application(); app.router.add_get('/', handle_root)
+    runner = web.AppRunner(app); await runner.setup()
+    await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
+    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет без лимита. Оценки /rate, подбор /suggest.')
+    await asyncio.Event().wait()
+
+
+if __name__ == '__main__':
+    try: asyncio.run(main())
+    except KeyboardInterrupt: print('stop')
