@@ -27,18 +27,15 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
-
-    # Автоматическая миграция: добавляем колонки, если база старая
     cur.execute('PRAGMA table_info(users)')
-    existing = [row[1] for row in cur.fetchall()]
-    migrations = {
+    ex = [r[1] for r in cur.fetchall()]
+    for col, sql in {
         'favorites': "ALTER TABLE users ADD COLUMN favorites TEXT DEFAULT ''",
         'interests': "ALTER TABLE users ADD COLUMN interests TEXT DEFAULT ''",
         'reminder_days': "ALTER TABLE users ADD COLUMN reminder_days TEXT DEFAULT 'everyday'",
         'last_reminder_date': "ALTER TABLE users ADD COLUMN last_reminder_date TEXT DEFAULT ''",
-    }
-    for column, sql in migrations.items():
-        if column not in existing:
+    }.items():
+        if col not in ex:
             cur.execute(sql)
 
     cur.execute('''
@@ -47,12 +44,27 @@ def init_db():
             user_id INTEGER,
             title TEXT,
             author TEXT,
+            genre TEXT DEFAULT '',
             total_pages INTEGER,
             current_page INTEGER DEFAULT 0,
             status TEXT DEFAULT 'reading',
-            bookmark_type TEXT,
-            bookmark_data TEXT,
             added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cur.execute('PRAGMA table_info(user_books)')
+    if 'genre' not in [r[1] for r in cur.fetchall()]:
+        cur.execute("ALTER TABLE user_books ADD COLUMN genre TEXT DEFAULT ''")
+
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            title TEXT,
+            author TEXT,
+            genre TEXT DEFAULT '',
+            rating INTEGER DEFAULT 0,
+            note TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
 
@@ -67,7 +79,7 @@ def init_db():
 
     conn.commit()
     conn.close()
-    print('✅ База данных готова (таблицы созданы/обновлены)')
+    print('✅ База данных готова')
 
 
 init_db()
