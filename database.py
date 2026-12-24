@@ -52,8 +52,11 @@ def init_db():
         )
     ''')
     cur.execute('PRAGMA table_info(user_books)')
-    if 'genre' not in [r[1] for r in cur.fetchall()]:
+    ub_ex = [r[1] for r in cur.fetchall()]
+    if 'genre' not in ub_ex:
         cur.execute("ALTER TABLE user_books ADD COLUMN genre TEXT DEFAULT ''")
+    if 'current_page' not in ub_ex:
+        cur.execute("ALTER TABLE user_books ADD COLUMN current_page INTEGER DEFAULT 0")
 
     cur.execute('''
         CREATE TABLE IF NOT EXISTS feedback (
@@ -72,7 +75,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS achievements (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER,
-            achievement_code TEXT,
+            code TEXT,
             earned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
