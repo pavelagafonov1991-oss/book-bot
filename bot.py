@@ -11,7 +11,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery, InlineKeyboardButton
+from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, BufferedInputFile
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from database import get_connection
@@ -56,6 +56,7 @@ ACHIEVEMENTS = {
     'books_10': ('💎 10 книг!', 'Десятка! Ты на полпути к многим целям.'),
     'half_goal': ('⚡ 50% цели!', 'Половина годового плана выполнена.'),
     'goal_done': ('🏆 Цель года!', 'Ты выполнил план на 2027 год. Невероятно!'),
+    'first_friend': ('🤝 Первый друг!', 'Теперь читать веселее вместе.'),
 }
 
 
@@ -132,43 +133,62 @@ def score_book(b, p):
     return s
 
 
+def grant_achievement(uid, code):
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT id FROM achievements WHERE user_id = ? AND code = ?', (uid, code))
+    if cur.fetchone():
+        conn.close(); return False
+    cur.execute('INSERT INTO achievements (user_id, code) VALUES (?, ?)', (uid, code))
+    conn.commit(); conn.close(); return True
+
+
 def check_achievements(uid):
-    """Проверяет и выдаёт новые ачивки. Возвращает список новых."""
     conn = get_connection(); cur = conn.cursor()
     cur.execute('SELECT code FROM achievements WHERE user_id = ?', (uid,))
     earned = {r['code'] for r in cur.fetchall()}
-    
+    conn.close()
     books = get_user_books(uid)
     finished = [b for b in books if b['status'] == 'finished']
     reading = [b for b in books if b['status'] == 'reading']
     total_pages_read = sum(b['current_page'] for b in books)
     user = get_user(uid)
     goal = user['goal_books'] if user else 12
-    
     new_achs = []
-    
+
     def grant(code):
-        if code not in earned:
-            cur.execute('INSERT INTO achievements (user_id, code) VALUES (?, ?)', (uid, code))
+        if code not in earned and grant_achievement(uid, code):
             new_achs.append(code)
-    
-    if len(finished) >= 1 or len(reading) >= 1:
-        grant('first_book')
-    if total_pages_read >= 100:
-        grant('pages_100')
-    if total_pages_read >= 500:
-        grant('pages_500')
-    if len(finished) >= 5:
-        grant('books_5')
-    if len(finished) >= 10:
-        grant('books_10')
-    if len(finished) >= goal / 2 and goal > 0:
-        grant('half_goal')
-    if len(finished) >= goal and goal > 0:
-        grant('goal_done')
-        
-    conn.commit(); conn.close()
+
+    if finished or reading: grant('first_book')
+    if total_pages_read >= 100: grant('pages_100')
+    if total_pages_read >= 500: grant('pages_500')
+    if len(finished) >= 5: grant('books_5')
+    if len(finished) >= 10: grant('books_10')
+    if goal > 0 and len(finished) >= goal / 2: grant('half_goal')
+    if goal > 0 and len(finished) >= goal: grant('goal_done')
     return new_achs
+
+
+def stats_text(uid):
+    u = get_user(uid)
+    if not u: return None
+    books = get_user_books(uid)
+    finished = [b for b in books if b['status'] == 'finished']
+    reading = [b for b in books if b['status'] == 'reading']
+    pages = sum(b['current_page'] for b in books)
+    goal = u['goal_books'] or 12
+    pct = int(len(finished) / goal * 100) if goal else 0
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT COUNT(*) AS c FROM achievements WHERE user_id = ?', (uid,))
+    ach = cur.fetchone()['c']; conn.close()
+    lines = [f"📊 {u['first_name']}:",
+             f"📚 Прочитано книг: {len(finished)} из {goal} ({pct}%)",
+             f"📄 Прочитано страниц: {pages}",
+             f"📖 В процессе: {len(reading)}",
+             f"🏅 Ачивок: {ach}"]
+    if reading:
+        lines.append('Сейчас читает: ' + ', '.join(b['title'] for b in reading[:3]))
+    return '\n'.join(lines)
 
 
 def format_days(d):
@@ -388,13 +408,17 @@ async def ask_genres(message, state):
     await state.set_state(OnboardingState.choosing_genres)
 
 
+HELP = ('\n\nКоманды:\n/choose — что читать\n/reading — читаю сейчас\n/progress — отметить страницы\n'
+        '/stats — статистика\n/rate — оценить книгу\n/suggest — подобрать новое\n/add Название — добавить\n'
+        '/plan — план\n/export — файл со списком\n/friends — друзья\n/addfriend @ник — добавить друга\n/myid — мой id\n/reset — заново')
+
+
 @dp.message(Command('start'))
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     u = get_user(message.from_user.id)
     if u:
-        await message.answer(build_plan_text(u, get_user_books(u['id'])) +
-                             '\n\nКоманды:\n/choose — что читать\n/reading — читаю сейчас\n/progress — отметить страницы\n/stats — статистика\n/rate — оценить книгу\n/suggest — подобрать новое\n/add Название — добавить\n/plan — план\n/reset — заново')
+        await message.answer(build_plan_text(u, get_user_books(u['id'])) + HELP)
     else:
         await start_onboarding(message, state)
 
@@ -408,21 +432,95 @@ async def cmd_plan(message: Message):
 
 @dp.message(Command('stats'))
 async def cmd_stats(message: Message):
+    txt = stats_text(message.from_user.id)
+    if not txt: await message.answer('Напиши /start.'); return
+    books = get_user_books(message.from_user.id)
+    txt += f"\n📌 В плане: {len([b for b in books if b['status'] == 'want_to_read'])}"
+    await message.answer(txt)
+
+
+@dp.message(Command('export'))
+async def cmd_export(message: Message):
     uid = message.from_user.id
     u = get_user(uid)
-    if not u: await message.answer('Напиши /start.'); return
+    if not u: await message.answer('Сначала /start.'); return
     books = get_user_books(uid)
-    finished = len([b for b in books if b['status'] == 'finished'])
-    total_pages = sum(b['current_page'] for b in books)
-    goal = u['goal_books']
-    pct = int((finished / goal) * 100) if goal > 0 else 0
-    await message.answer(
-        f"📊 Твоя статистика:\n\n"
-        f"📚 Прочитано книг: {finished} из {goal} ({pct}%)\n"
-        f"📄 Прочитано страниц: {total_pages}\n"
-        f"📖 В процессе: {len([b for b in books if b['status'] == 'reading'])}\n"
-        f"📌 В плане: {len([b for b in books if b['status'] == 'want_to_read'])}"
-    )
+    sm = {'want_to_read': 'хочу прочитать', 'reading': 'читаю', 'finished': 'прочитано'}
+    lines = ['МОЙ ПЛАН ЧТЕНИЯ НА 2027', '=' * 30, '', stats_text(uid), '', 'СПИСОК КНИГ:']
+    for i, b in enumerate(books, 1):
+        lines.append(f"{i}. {b['title']} — {b['author']} [{sm.get(b['status'], b['status'])}] {b['current_page']}/{b['total_pages'] or '?'} стр.")
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT code FROM achievements WHERE user_id = ? ORDER BY id', (uid,))
+    achs = cur.fetchall(); conn.close()
+    lines += ['', 'АЧИВКИ:']
+    if achs:
+        for r in achs:
+            lines.append('🏅 ' + ACHIEVEMENTS.get(r['code'], ('Ачивка', ''))[0])
+    else:
+        lines.append('пока нет')
+    text = '\n'.join(lines)
+    doc = BufferedInputFile(text.encode('utf-8'), filename='my_books_2027.txt')
+    await message.answer_document(doc, caption='📄 Твой план и прогресс. Сохрани или поделись с друзьями!')
+
+
+@dp.message(Command('myid'))
+async def cmd_myid(message: Message):
+    uname = message.from_user.username or ''
+    await message.answer(f"🆔 Твой id: {message.from_user.id}\nUsername: {'@' + uname if uname else 'не задан'}\n"
+                         f"Друг может добавить тебя: /addfriend {uname or message.from_user.id}")
+
+
+@dp.message(Command('addfriend'))
+async def cmd_addfriend(message: Message):
+    uid = message.from_user.id
+    if not get_user(uid): await message.answer('Сначала /start.'); return
+    arg = message.text.partition(' ')[2].strip().lstrip('@')
+    if not arg: await message.answer('Формат: /addfriend @username или /addfriend id'); return
+    conn = get_connection(); cur = conn.cursor()
+    if arg.isdigit():
+        cur.execute('SELECT * FROM users WHERE id = ?', (int(arg),))
+    else:
+        cur.execute('SELECT * FROM users WHERE lower(username) = ?', (arg.lower(),))
+    friend = cur.fetchone()
+    if not friend:
+        conn.close(); await message.answer('Не нашёл такого пользователя. Пусть друг сначала запустит бота (/start) и пришлёт id (/myid).'); return
+    fid = friend['id']
+    if fid == uid:
+        conn.close(); await message.answer('Это ты 🙂 Добавь друга.'); return
+    cur.execute('SELECT id FROM friends WHERE user_id = ? AND friend_id = ?', (uid, fid))
+    if cur.fetchone():
+        conn.close(); await message.answer('Уже в друзьях.'); return
+    cur.execute('INSERT INTO friends (user_id, friend_id) VALUES (?, ?)', (uid, fid))
+    conn.commit(); conn.close()
+    await message.answer(f"🤝 Добавил: {friend['first_name']}. Смотри /friends")
+    if grant_achievement(uid, 'first_friend'):
+        t, d = ACHIEVEMENTS['first_friend']
+        await message.answer(f'{t}\n{d}')
+
+
+@dp.message(Command('friends'))
+async def cmd_friends(message: Message):
+    uid = message.from_user.id
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT f.friend_id, u.first_name, u.username FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?', (uid,))
+    rows = cur.fetchall(); conn.close()
+    if not rows:
+        await message.answer('Пока нет друзей. Добавь: /addfriend @username (или id из /myid).'); return
+    b = InlineKeyboardBuilder()
+    for r in rows:
+        label = f"👤 {r['first_name']}" + (f" (@{r['username']})" if r['username'] else '')
+        b.button(text=label[:40], callback_data=f'friend_{r["friend_id"]}')
+    b.adjust(1)
+    await message.answer('🤝 Друзья (нажми, чтобы увидеть прогресс):', reply_markup=b.as_markup())
+
+
+@dp.callback_query(F.data.startswith('friend_'))
+async def friend_stats(callback: CallbackQuery):
+    fid = int(callback.data.split('_')[1])
+    txt = stats_text(fid)
+    if not txt: await callback.answer('Нет данных'); return
+    await callback.message.answer(txt)
+    await callback.answer()
 
 
 @dp.message(Command('progress'))
@@ -430,8 +528,7 @@ async def cmd_progress(message: Message, state: FSMContext):
     uid = message.from_user.id
     books = [b for b in get_user_books(uid) if b['status'] == 'reading']
     if not books:
-        await message.answer('Сейчас ты ничего не читаешь. Выбери книгу: /choose')
-        return
+        await message.answer('Сейчас ты ничего не читаешь. Выбери книгу: /choose'); return
     if len(books) == 1:
         await state.update_data(prog_id=books[0]['id'])
         await message.answer(f"📖 Читаешь: {books[0]['title']}\nСколько страниц прочитал сегодня? (например: 20)")
@@ -465,38 +562,30 @@ async def prog_save(message: Message, state: FSMContext):
         if pages < 0: raise ValueError
     except ValueError:
         await message.answer('Введи число страниц.'); return
-        
     data = await state.get_data()
     bid = data.get('prog_id')
     if not bid: await state.clear(); return
-    
     conn = get_connection(); cur = conn.cursor()
     cur.execute('SELECT current_page, total_pages, title FROM user_books WHERE id = ?', (bid,))
     row = cur.fetchone()
     if not row: conn.close(); await state.clear(); return
-    
     new_page = row['current_page'] + pages
     total = row['total_pages']
     status = 'reading'
     if total > 0 and new_page >= total:
-        new_page = total
-        status = 'finished'
-        
+        new_page = total; status = 'finished'
     cur.execute('UPDATE user_books SET current_page = ?, status = ? WHERE id = ?', (new_page, status, bid))
     conn.commit(); conn.close()
     await state.clear()
-    
     uid = message.from_user.id
     new_achs = check_achievements(uid)
-    
     if status == 'finished':
         await message.answer(f"🎉 Поздравляю! Книга «{row['title']}» прочитана!\n+{pages} стр. (всего {new_page}/{total})")
     else:
         await message.answer(f"📈 Прогресс обновлён: +{pages} стр. → {new_page}/{total or '?'}")
-        
     for code in new_achs:
-        title, desc = ACHIEVEMENTS.get(code, ('🏅 Ачивка!', ''))
-        await message.answer(f"{title}\n{desc}")
+        t, d = ACHIEVEMENTS.get(code, ('🏅 Ачивка!', ''))
+        await message.answer(f'{t}\n{d}')
 
 
 @dp.message(Command('reset'))
@@ -861,7 +950,7 @@ async def process_reminder(message: Message, state: FSMContext):
                     (uid, bk['title'], bk['author'], bk.get('genre', ''), bk.get('pages', 0), 'want_to_read'))
     conn.commit(); conn.close(); await state.clear()
     u = get_user(uid); books = get_user_books(uid)
-    await message.answer(f"🎉 Записал в базу!\n\n" + build_plan_text(u, books) + '\n\n/plan, /add, /rate, /suggest, /progress')
+    await message.answer('🎉 Записал в базу!\n\n' + build_plan_text(u, books) + HELP)
     if books: await message.answer('📖 С чего начнём?', reply_markup=get_read_keyboard(books))
 
 
@@ -905,7 +994,7 @@ async def main():
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Прогресс /progress, ачивки, /stats.')
+    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Прогресс, ачивки, друзья, /export.')
     await asyncio.Event().wait()
 
 
