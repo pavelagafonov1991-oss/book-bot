@@ -57,6 +57,9 @@ ACHIEVEMENTS = {
     'half_goal': ('⚡ 50% цели!', 'Половина годового плана выполнена.'),
     'goal_done': ('🏆 Цель года!', 'Ты выполнил план на 2027 год. Невероятно!'),
     'first_friend': ('🤝 Первый друг!', 'Теперь читать веселее вместе.'),
+    'streak_3': ('🔥 3 дня подряд!', 'Три дня чтения подряд. Привычка зарождается.'),
+    'streak_7': ('🔥🔥 7 дней подряд!', 'Неделя чтения без пропусков. Мощно!'),
+    'streak_30': ('🔥🔥🔥 30 дней подряд!', 'Месяц чтения каждый день. Легенда!'),
 }
 
 
@@ -79,6 +82,10 @@ class ProgressState(StatesGroup):
     waiting_pages = State()
 
 
+def msk_today():
+    return (datetime.now(timezone.utc) + timedelta(hours=MOSCOW_OFFSET)).date()
+
+
 def get_user(uid):
     conn = get_connection(); cur = conn.cursor()
     cur.execute('SELECT * FROM users WHERE id = ?', (uid,))
@@ -89,6 +96,46 @@ def get_user_books(uid):
     conn = get_connection(); cur = conn.cursor()
     cur.execute('SELECT * FROM user_books WHERE user_id = ? ORDER BY id', (uid,))
     r = cur.fetchall(); conn.close(); return r
+
+
+def log_reading(uid, pages):
+    if pages <= 0: return
+    day = msk_today().isoformat()
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT id, pages FROM reading_log WHERE user_id = ? AND day = ?', (uid, day))
+    row = cur.fetchone()
+    if row:
+        cur.execute('UPDATE reading_log SET pages = ? WHERE id = ?', (row['pages'] + pages, row['id']))
+    else:
+        cur.execute('INSERT INTO reading_log (user_id, day, pages) VALUES (?, ?, ?)', (uid, day, pages))
+    conn.commit(); conn.close()
+
+
+def get_streak(uid):
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT day FROM reading_log WHERE user_id = ? AND pages > 0 ORDER BY day', (uid,))
+    days = [r['day'] for r in cur.fetchall()]
+    conn.close()
+    if not days: return 0, 0
+    dayset = set(days)
+    today = msk_today()
+    cur_day = today
+    if cur_day.isoformat() not in dayset:
+        cur_day = today - timedelta(days=1)
+    streak = 0
+    while cur_day.isoformat() in dayset:
+        streak += 1
+        cur_day -= timedelta(days=1)
+    best = 0; run = 0; prev = None
+    for s in days:
+        d = datetime.strptime(s, '%Y-%m-%d').date()
+        if prev is not None and (d - prev).days == 1:
+            run += 1
+        else:
+            run = 1
+        best = max(best, run)
+        prev = d
+    return streak, best
 
 
 def save_feedback(uid, title, author, genre, rating, note=None):
@@ -153,6 +200,8 @@ def check_achievements(uid):
     total_pages_read = sum(b['current_page'] for b in books)
     user = get_user(uid)
     goal = user['goal_books'] if user else 12
+    streak, best = get_streak(uid)
+    m = max(streak, best)
     new_achs = []
 
     def grant(code):
@@ -166,6 +215,9 @@ def check_achievements(uid):
     if len(finished) >= 10: grant('books_10')
     if goal > 0 and len(finished) >= goal / 2: grant('half_goal')
     if goal > 0 and len(finished) >= goal: grant('goal_done')
+    if m >= 3: grant('streak_3')
+    if m >= 7: grant('streak_7')
+    if m >= 30: grant('streak_30')
     return new_achs
 
 
@@ -178,12 +230,14 @@ def stats_text(uid):
     pages = sum(b['current_page'] for b in books)
     goal = u['goal_books'] or 12
     pct = int(len(finished) / goal * 100) if goal else 0
+    streak, best = get_streak(uid)
     conn = get_connection(); cur = conn.cursor()
     cur.execute('SELECT COUNT(*) AS c FROM achievements WHERE user_id = ?', (uid,))
     ach = cur.fetchone()['c']; conn.close()
     lines = [f"📊 {u['first_name']}:",
              f"📚 Прочитано книг: {len(finished)} из {goal} ({pct}%)",
              f"📄 Прочитано страниц: {pages}",
+             f"🔥 Серия: {streak} дн. подряд (рекорд: {best})",
              f"📖 В процессе: {len(reading)}",
              f"🏅 Ачивок: {ach}"]
     if reading:
@@ -409,8 +463,9 @@ async def ask_genres(message, state):
 
 
 HELP = ('\n\nКоманды:\n/choose — что читать\n/reading — читаю сейчас\n/progress — отметить страницы\n'
-        '/stats — статистика\n/rate — оценить книгу\n/suggest — подобрать новое\n/add Название — добавить\n'
-        '/plan — план\n/export — файл со списком\n/friends — друзья\n/addfriend @ник — добавить друга\n/myid — мой id\n/reset — заново')
+        '/stats — статистика\n/streak — серия дней\n/rate — оценить книгу\n/suggest — подобрать новое\n'
+        '/add Название — добавить\n/plan — план\n/export — файл со списком\n/friends — друзья\n'
+        '/addfriend @ник — добавить друга\n/myid — мой id\n/reset — заново')
 
 
 @dp.message(Command('start'))
@@ -437,6 +492,22 @@ async def cmd_stats(message: Message):
     books = get_user_books(message.from_user.id)
     txt += f"\n📌 В плане: {len([b for b in books if b['status'] == 'want_to_read'])}"
     await message.answer(txt)
+
+
+@dp.message(Command('streak'))
+async def cmd_streak(message: Message):
+    uid = message.from_user.id
+    if not get_user(uid): await message.answer('Напиши /start.'); return
+    streak, best = get_streak(uid)
+    nxt = next((n for n in (3, 7, 30) if n > max(streak, best)), None)
+    lines = [f'🔥 Серия чтения: {streak} дн. подряд', f'🏆 Рекорд: {best} дн.']
+    if nxt:
+        lines.append(f'🎯 Ближайшая ачивка: {nxt} дн. подряд')
+    if streak > 0:
+        lines.append('Продли сегодня: /progress')
+    else:
+        lines.append('Начни сегодня: /choose → /progress')
+    await message.answer('\n'.join(lines))
 
 
 @dp.message(Command('export'))
@@ -578,11 +649,13 @@ async def prog_save(message: Message, state: FSMContext):
     conn.commit(); conn.close()
     await state.clear()
     uid = message.from_user.id
+    log_reading(uid, pages)
     new_achs = check_achievements(uid)
+    streak, _ = get_streak(uid)
     if status == 'finished':
-        await message.answer(f"🎉 Поздравляю! Книга «{row['title']}» прочитана!\n+{pages} стр. (всего {new_page}/{total})")
+        await message.answer(f"🎉 Поздравляю! Книга «{row['title']}» прочитана!\n+{pages} стр. (всего {new_page}/{total})\n🔥 Серия: {streak} дн.")
     else:
-        await message.answer(f"📈 Прогресс обновлён: +{pages} стр. → {new_page}/{total or '?'}")
+        await message.answer(f"📈 Прогресс обновлён: +{pages} стр. → {new_page}/{total or '?'}\n🔥 Серия: {streak} дн. подряд")
     for code in new_achs:
         t, d = ACHIEVEMENTS.get(code, ('🏅 Ачивка!', ''))
         await message.answer(f'{t}\n{d}')
@@ -595,7 +668,7 @@ async def cmd_reset(message: Message, state: FSMContext):
     cur.execute('DELETE FROM user_books WHERE user_id = ?', (uid,))
     cur.execute('DELETE FROM users WHERE id = ?', (uid,))
     conn.commit(); conn.close()
-    await message.answer('🔄 Настройки сброшены (оценки и ачивки сохранены). Настраиваем заново!')
+    await message.answer('🔄 Настройки сброшены (оценки, ачивки и серия сохранены). Настраиваем заново!')
     await start_onboarding(message, state)
 
 
@@ -964,7 +1037,9 @@ async def send_daily_reminders():
             d = u['reminder_days'] or 'everyday'
             if (('everyday' in d) or (ds in d.split(','))) and u['last_reminder_date'] != date:
                 try:
-                    await bot.send_message(u['id'], f"🌙 Привет, {u['first_name']}! Время почитать.\nЦель: {u['goal_books']} книг. 10 страниц сегодня — шаг вперёд. 📖")
+                    streak, _ = get_streak(u['id'])
+                    extra = f'\n🔥 Твоя серия: {streak} дн. Не прерывай!' if streak > 0 else ''
+                    await bot.send_message(u['id'], f"🌙 Привет, {u['first_name']}! Время почитать.\nЦель: {u['goal_books']} книг. 10 страниц сегодня — шаг вперёд. 📖{extra}")
                     cur.execute('UPDATE users SET last_reminder_date = ? WHERE id = ?', (date, u['id'])); conn.commit()
                 except Exception as e: logging.error(e)
         conn.close(); await asyncio.sleep(30)
@@ -994,7 +1069,7 @@ async def main():
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Прогресс, ачивки, друзья, /export.')
+    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Стрики, ачивки, друзья, /export.')
     await asyncio.Event().wait()
 
 
