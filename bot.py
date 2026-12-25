@@ -41,6 +41,7 @@ COMMANDS = [
     ('where', 'Где я остановился (фото)'),
     ('stats', 'Статистика чтения'),
     ('streak', 'Серия дней подряд'),
+    ('top', 'Рейтинг: кто больше прочитал'),
     ('year', 'Годовой отчёт'),
     ('nudge', 'Напоминание «вернись к книге»'),
     ('rate', 'Оценить книгу'),
@@ -324,6 +325,75 @@ def stats_text(uid):
     return '\n'.join(lines)
 
 
+def period_start(days):
+    return (msk_today() - timedelta(days=days - 1)).isoformat()
+
+
+def leaderboard(uid, days, scope):
+    conn = get_connection(); cur = conn.cursor()
+    if scope == 'all':
+        cur.execute('SELECT id, first_name FROM users')
+        users = cur.fetchall()
+    else:
+        cur.execute('SELECT id, first_name FROM users WHERE id = ?', (uid,))
+        users = list(cur.fetchall())
+        cur.execute('SELECT u.id, u.first_name FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?', (uid,))
+        users += list(cur.fetchall())
+    start = period_start(days)
+    rows = []
+    for u in users:
+        cur.execute('SELECT COALESCE(SUM(pages), 0) AS p FROM reading_log WHERE user_id = ? AND day >= ?', (u['id'], start))
+        p = cur.fetchone()['p']
+        cur.execute("SELECT COUNT(*) AS c FROM user_books WHERE user_id = ? AND status = 'finished' AND finished_at >= ?", (u['id'], start))
+        c = cur.fetchone()['c']
+        rows.append({'uid': u['id'], 'name': u['first_name'], 'pages': int(p or 0), 'books': int(c or 0)})
+    conn.close()
+    rows.sort(key=lambda r: (-r['pages'], -r['books']))
+    return rows
+
+
+PERIOD_LABEL = {7: 'неделю', 30: 'месяц', 90: 'квартал', 365: 'год'}
+
+
+def top_text(uid, days, scope):
+    rows = leaderboard(uid, days, scope)
+    scope_label = 'все пользователи' if scope == 'all' else 'друзья + ты'
+    lines = [f'🏆 Рейтинг за {PERIOD_LABEL[days]}', f'({scope_label})', SEP]
+    active = [r for r in rows if r['pages'] > 0 or r['books'] > 0]
+    if not active:
+        lines.append('Пока никто не отмечал страницы. Будь первым: /progress')
+    medals = {1: '🥇', 2: '🥈', 3: '🥉'}
+    for i, r in enumerate(active[:10], 1):
+        mark = medals.get(i, f'{i}.')
+        you = ' (ты)' if r['uid'] == uid else ''
+        lines.append(f"{mark} {r['name']}{you} — {r['pages']} стр. / {r['books']} книг")
+    lines.append(SEP)
+    lines.append('Считаются страницы из /progress и книги, дочитанные в периоде.')
+    return '\n'.join(lines)
+
+
+def top_keyboard(days, scope):
+    b = InlineKeyboardBuilder()
+    b.row(*[InlineKeyboardButton(text=('✅ ' if d == days else '') + lab, callback_data=f'top_{d}_{scope}')
+            for d, lab in [(7, 'Нед'), (30, 'Мес'), (90, 'Кварт'), (365, 'Год')]])
+    b.row(InlineKeyboardButton(text=('🌍 Все' if scope == 'friends' else '👥 Друзья'),
+                               callback_data=f'top_{days}_{"all" if scope == "friends" else "friends"}'))
+    return b.as_markup()
+
+
+def top_preview(uid):
+    rows = leaderboard(uid, 30, 'friends')
+    active = [r for r in rows if r['pages'] > 0][:3]
+    if not active:
+        return ''
+    lines = ['', '🏆 Рейтинг за месяц:']
+    for i, r in enumerate(active, 1):
+        you = ' (ты)' if r['uid'] == uid else ''
+        lines.append(f'{i}. {r["name"]}{you} — {r["pages"]} стр.')
+    lines.append('/top — полный рейтинг (нед/мес/кварт/год)')
+    return '\n'.join(lines)
+
+
 def year_report(uid):
     u = get_user(uid)
     if not u: return None
@@ -601,7 +671,7 @@ async def ask_genres(message, state):
 
 HELP = ('\n\nКоманды:\n/choose — что читать\n/reading — читаю сейчас\n/progress — отметить страницы\n'
         '/bookmark — фото-закладка (или просто пришли фото)\n/where — где остановился\n/stats — статистика\n'
-        '/streak — серия дней\n/year — годовой отчёт\n/nudge — «вернись к книге»\n/rate — оценить книгу\n'
+        '/streak — серия дней\n/top — рейтинг\n/year — годовой отчёт\n/nudge — «вернись к книге»\n/rate — оценить книгу\n'
         '/suggest — подобрать новое\n/add Название — добавить\n/plan — план\n/export — файл со списком\n'
         '/friends — друзья\n/feed — лента друзей\n/addfriend @ник — добавить друга\n/myid — мой id\n/help — список команд\n/reset — заново')
 
@@ -611,9 +681,25 @@ async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     u = get_user(message.from_user.id)
     if u:
-        await message.answer(build_plan_text(u, get_user_books(u['id'])) + HELP)
+        await message.answer(build_plan_text(u, get_user_books(u['id'])) + top_preview(u['id']) + HELP)
     else:
         await start_onboarding(message, state)
+
+
+@dp.message(Command('top'))
+async def cmd_top(message: Message):
+    uid = message.from_user.id
+    if not get_user(uid): await message.answer('Напиши /start.'); return
+    await message.answer(top_text(uid, 30, 'friends'), reply_markup=top_keyboard(30, 'friends'))
+
+
+@dp.callback_query(F.data.startswith('top_'))
+async def top_switch(callback: CallbackQuery):
+    parts = callback.data.split('_')
+    days = int(parts[1]); scope = parts[2]
+    uid = callback.from_user.id
+    await callback.message.edit_text(top_text(uid, days, scope), reply_markup=top_keyboard(days, scope))
+    await callback.answer()
 
 
 @dp.message(Command('help'))
@@ -898,7 +984,7 @@ async def cmd_friends(message: Message):
         label = f"👤 {r['first_name']}" + (f" (@{r['username']})" if r['username'] else '')
         b.button(text=label[:40], callback_data=f'friend_{r["friend_id"]}')
     b.adjust(1)
-    await message.answer('🤝 Друзья (нажми — прогресс; /feed — лента):', reply_markup=b.as_markup())
+    await message.answer('🤝 Друзья (нажми — прогресс; /feed — лента; /top — рейтинг):', reply_markup=b.as_markup())
 
 
 @dp.callback_query(F.data.startswith('friend_'))
@@ -1460,7 +1546,7 @@ async def main():
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Фото-закладки авто, годовой отчёт, лента друзей.')
+    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Рейтинг /top, фото-закладки, годовой отчёт.')
     await asyncio.Event().wait()
 
 
