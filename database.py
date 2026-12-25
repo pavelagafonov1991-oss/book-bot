@@ -72,14 +72,23 @@ def _init_postgres():
         goal_books INTEGER DEFAULT 12, reminder_days TEXT DEFAULT 'everyday',
         reminder_time TEXT DEFAULT '22:00', last_reminder_date TEXT DEFAULT '',
         nudge_enabled INTEGER DEFAULT 1, nudge_days INTEGER DEFAULT 2, last_nudge_date TEXT DEFAULT '',
+        last_year_report TEXT DEFAULT '',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
     cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS nudge_enabled INTEGER DEFAULT 1")
     cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS nudge_days INTEGER DEFAULT 2")
     cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_nudge_date TEXT DEFAULT ''")
+    cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_year_report TEXT DEFAULT ''")
     cur.execute('''CREATE TABLE IF NOT EXISTS user_books (
         id BIGSERIAL PRIMARY KEY, user_id BIGINT, title TEXT, author TEXT,
         genre TEXT DEFAULT '', total_pages INTEGER, current_page INTEGER DEFAULT 0,
-        status TEXT DEFAULT 'reading', added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
+        status TEXT DEFAULT 'reading',
+        bookmark_file_id TEXT DEFAULT '', bookmark_page INTEGER DEFAULT 0, bookmark_note TEXT DEFAULT '',
+        finished_at TEXT DEFAULT '',
+        added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
+    cur.execute("ALTER TABLE user_books ADD COLUMN IF NOT EXISTS bookmark_file_id TEXT DEFAULT ''")
+    cur.execute("ALTER TABLE user_books ADD COLUMN IF NOT EXISTS bookmark_page INTEGER DEFAULT 0")
+    cur.execute("ALTER TABLE user_books ADD COLUMN IF NOT EXISTS bookmark_note TEXT DEFAULT ''")
+    cur.execute("ALTER TABLE user_books ADD COLUMN IF NOT EXISTS finished_at TEXT DEFAULT ''")
     cur.execute('''CREATE TABLE IF NOT EXISTS feedback (
         id BIGSERIAL PRIMARY KEY, user_id BIGINT, title TEXT, author TEXT,
         genre TEXT DEFAULT '', rating INTEGER DEFAULT 0, note TEXT DEFAULT '',
@@ -105,6 +114,7 @@ def _init_sqlite():
         goal_books INTEGER DEFAULT 12, reminder_days TEXT DEFAULT 'everyday',
         reminder_time TEXT DEFAULT '22:00', last_reminder_date TEXT DEFAULT '',
         nudge_enabled INTEGER DEFAULT 1, nudge_days INTEGER DEFAULT 2, last_nudge_date TEXT DEFAULT '',
+        last_year_report TEXT DEFAULT '',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
     cur.execute('PRAGMA table_info(users)')
     ex = [r[1] for r in cur.fetchall()]
@@ -116,19 +126,29 @@ def _init_sqlite():
         'nudge_enabled': "ALTER TABLE users ADD COLUMN nudge_enabled INTEGER DEFAULT 1",
         'nudge_days': "ALTER TABLE users ADD COLUMN nudge_days INTEGER DEFAULT 2",
         'last_nudge_date': "ALTER TABLE users ADD COLUMN last_nudge_date TEXT DEFAULT ''",
+        'last_year_report': "ALTER TABLE users ADD COLUMN last_year_report TEXT DEFAULT ''",
     }.items():
         if col not in ex:
             cur.execute(sql)
     cur.execute('''CREATE TABLE IF NOT EXISTS user_books (
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, author TEXT,
         genre TEXT DEFAULT '', total_pages INTEGER, current_page INTEGER DEFAULT 0,
-        status TEXT DEFAULT 'reading', added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
+        status TEXT DEFAULT 'reading',
+        bookmark_file_id TEXT DEFAULT '', bookmark_page INTEGER DEFAULT 0, bookmark_note TEXT DEFAULT '',
+        finished_at TEXT DEFAULT '',
+        added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
     cur.execute('PRAGMA table_info(user_books)')
     ub = [r[1] for r in cur.fetchall()]
-    if 'genre' not in ub:
-        cur.execute("ALTER TABLE user_books ADD COLUMN genre TEXT DEFAULT ''")
-    if 'current_page' not in ub:
-        cur.execute("ALTER TABLE user_books ADD COLUMN current_page INTEGER DEFAULT 0")
+    for col, sql in {
+        'genre': "ALTER TABLE user_books ADD COLUMN genre TEXT DEFAULT ''",
+        'current_page': "ALTER TABLE user_books ADD COLUMN current_page INTEGER DEFAULT 0",
+        'bookmark_file_id': "ALTER TABLE user_books ADD COLUMN bookmark_file_id TEXT DEFAULT ''",
+        'bookmark_page': "ALTER TABLE user_books ADD COLUMN bookmark_page INTEGER DEFAULT 0",
+        'bookmark_note': "ALTER TABLE user_books ADD COLUMN bookmark_note TEXT DEFAULT ''",
+        'finished_at': "ALTER TABLE user_books ADD COLUMN finished_at TEXT DEFAULT ''",
+    }.items():
+        if col not in ub:
+            cur.execute(sql)
     cur.execute('''CREATE TABLE IF NOT EXISTS feedback (
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, author TEXT,
         genre TEXT DEFAULT '', rating INTEGER DEFAULT 0, note TEXT DEFAULT '',
