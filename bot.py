@@ -26,6 +26,7 @@ BOT_TOKEN = os.environ.get('BOT_TOKEN')
 SERVICE_URL = os.environ.get('RENDER_EXTERNAL_URL', 'https://book-bot-wqfa.onrender.com')
 MOSCOW_OFFSET = 3
 PAGE_SIZE = 5
+EDIT_SIZE = 5
 SEP = '─' * 24
 
 logging.basicConfig(level=logging.INFO)
@@ -35,6 +36,7 @@ dp = Dispatcher()
 COMMANDS = [
     ('start', 'План и главное меню'),
     ('plan', 'Мой план на год'),
+    ('edit', 'Править список: удалить/заменить'),
     ('choose', 'Выбрать, что читать'),
     ('reading', 'Что читаю сейчас'),
     ('progress', 'Отметить прочитанные страницы'),
@@ -44,6 +46,7 @@ COMMANDS = [
     ('streak', 'Серия дней подряд'),
     ('top', 'Рейтинг: кто больше прочитал'),
     ('more', 'Добавить/догенерировать книги'),
+    ('recs', 'Что рекомендуют друзья'),
     ('year', 'Годовой отчёт'),
     ('nudge', 'Напоминание «вернись к книге»'),
     ('rate', 'Оценить книгу'),
@@ -72,13 +75,54 @@ GENRES = {
     'history': {'label': '🏛 История', 'query': 'история'},
     'science': {'label': '🔬 Наука', 'query': 'научно-популярная'},
     'classic': {'label': '📜 Классика', 'query': 'русская классика'},
+    'modern': {'label': '🆕 Современная проза', 'query': 'современная проза бестселлер'},
+    'religion': {'label': '🕊 Религия/духовность', 'query': 'религия духовность'},
     'biography': {'label': '👤 Биографии', 'query': 'биография'},
     'adventure': {'label': '🗺 Приключения', 'query': 'приключения'},
     'romance': {'label': '❤️ Романтика', 'query': 'любовный роман'},
 }
 GENRE_VARIANTS = {c: [g['query'], g['query'] + ' роман', g['query'] + ' бестселлер', g['query'] + ' книги'] for c, g in GENRES.items()}
+
+# Современные бестселлеры + духовная литература (дополнение к каталогу)
+SUPPLEMENT = [
+    {'title': 'Тревожные люди', 'author': 'Фредрик Бакман', 'pages': 416, 'genre': 'modern'},
+    {'title': 'Вторая жизнь Уве', 'author': 'Фредрик Бакман', 'pages': 384, 'genre': 'modern'},
+    {'title': 'Бритт-Мари была здесь', 'author': 'Фредрик Бакман', 'pages': 384, 'genre': 'modern'},
+    {'title': 'Медвежий угол', 'author': 'Фредрик Бакман', 'pages': 480, 'genre': 'modern'},
+    {'title': 'Песнь Ахилла', 'author': 'Мадлен Миллер', 'pages': 416, 'genre': 'modern'},
+    {'title': 'Цирцея', 'author': 'Мадлен Миллер', 'pages': 448, 'genre': 'modern'},
+    {'title': 'Нормальные люди', 'author': 'Салли Руни', 'pages': 320, 'genre': 'modern'},
+    {'title': 'Разговоры с друзьями', 'author': 'Салли Руни', 'pages': 352, 'genre': 'modern'},
+    {'title': 'Прекрасный мир, где же ты', 'author': 'Салли Руни', 'pages': 416, 'genre': 'modern'},
+    {'title': 'Клара и Солнце', 'author': 'Кадзуо Исигуро', 'pages': 384, 'genre': 'modern'},
+    {'title': 'Не отпускай меня', 'author': 'Кадзуо Исигуро', 'pages': 352, 'genre': 'modern'},
+    {'title': 'Остаток дня', 'author': 'Кадзуо Исигуро', 'pages': 288, 'genre': 'modern'},
+    {'title': 'Щегол', 'author': 'Донна Тартт', 'pages': 736, 'genre': 'modern'},
+    {'title': 'Маленькая жизнь', 'author': 'Ханья Янагихара', 'pages': 864, 'genre': 'modern'},
+    {'title': 'Уроки химии', 'author': 'Бонни Гармус', 'pages': 416, 'genre': 'modern'},
+    {'title': 'Завтра, завтра и снова завтра', 'author': 'Габриэль Зевин', 'pages': 480, 'genre': 'modern'},
+    {'title': 'Четвёртое крыло', 'author': 'Ребекка Яррос', 'pages': 640, 'genre': 'modern'},
+    {'title': 'Железное пламя', 'author': 'Ребекка Яррос', 'pages': 704, 'genre': 'modern'},
+    {'title': 'Дом в лазурном море', 'author': 'Ти Джей Клун', 'pages': 448, 'genre': 'modern'},
+    {'title': 'Библия. Синодальный перевод', 'author': '—', 'pages': 1200, 'genre': 'religion'},
+    {'title': 'Новый Завет', 'author': '—', 'pages': 400, 'genre': 'religion'},
+    {'title': 'Коран', 'author': '—', 'pages': 600, 'genre': 'religion'},
+    {'title': 'Дао дэ цзин', 'author': 'Лао-цзы', 'pages': 200, 'genre': 'religion'},
+    {'title': 'Бхагавад-гита', 'author': '—', 'pages': 300, 'genre': 'religion'},
+    {'title': 'Исповедь', 'author': 'Августин Блаженный', 'pages': 400, 'genre': 'religion'},
+    {'title': 'Подражание Христу', 'author': 'Фома Кемпийский', 'pages': 300, 'genre': 'religion'},
+    {'title': 'Путь дзен', 'author': 'Алан Уотс', 'pages': 250, 'genre': 'religion'},
+    {'title': 'Сила настоящего', 'author': 'Экхарт Толле', 'pages': 256, 'genre': 'religion'},
+    {'title': 'Новая Земля', 'author': 'Экхарт Толле', 'pages': 320, 'genre': 'religion'},
+    {'title': 'Разговоры с Богом', 'author': 'Нил Доналд Уолш', 'pages': 300, 'genre': 'religion'},
+    {'title': 'Дзен и искусство ухода за мотоциклом', 'author': 'Роберт Пирсиг', 'pages': 400, 'genre': 'religion'},
+]
+SOURCES = CATALOG + SUPPLEMENT
+
 OFFSETS = {}
 SUGGEST_CACHE = {}
+RECS_CACHE = {}
+EDIT_PAGE = {}
 
 ACHIEVEMENTS = {
     'first_book': ('🎉 Первая книга!', 'Ты начал читать первую книгу из плана.'),
@@ -552,6 +596,33 @@ def more_keyboard():
     return b.as_markup()
 
 
+def edit_view(uid):
+    page = EDIT_PAGE.get(uid, 0)
+    books = get_user_books(uid)
+    tp = max(1, (len(books) + EDIT_SIZE - 1) // EDIT_SIZE)
+    page = max(0, min(page, tp - 1))
+    EDIT_PAGE[uid] = page
+    chunk = books[page * EDIT_SIZE:(page + 1) * EDIT_SIZE]
+    lines = [f'✏️ Правка списка · стр. {page + 1}/{tp}', SEP]
+    if not chunk:
+        lines.append('Список пуст. /add или /more')
+    for i, b in enumerate(chunk, start=page * EDIT_SIZE):
+        d = dict(b)
+        lines.append(f"{STATUS_ICON.get(d['status'], '')} {i + 1}. {d['title']} — {d['author']}")
+    lines.append(SEP)
+    lines.append('❌ удалить · 🔄 заменить на другую')
+    b = InlineKeyboardBuilder()
+    for bk in chunk:
+        b.row(InlineKeyboardButton(text=f'❌ {bk["title"][:24]}', callback_data=f'edit_del_{bk["id"]}'),
+              InlineKeyboardButton(text='🔄', callback_data=f'edit_rep_{bk["id"]}'))
+    if tp > 1:
+        b.row(InlineKeyboardButton(text='⬅️', callback_data='edit_prev'),
+              InlineKeyboardButton(text=f'{page + 1}/{tp}', callback_data='edit_noop'),
+              InlineKeyboardButton(text='➡️', callback_data='edit_next'))
+    b.row(InlineKeyboardButton(text='✅ Готово', callback_data='edit_done'))
+    return '\n'.join(lines), b.as_markup()
+
+
 def nudge_view(u):
     en = u['nudge_enabled']; days = u['nudge_days'] or 2
     text = (f"🔔 «Вернись к книге»\n{SEP}\n"
@@ -583,7 +654,7 @@ async def search_books(query, max_results=10, start_index=0):
 def favorite_hints(favorites):
     favs = [t.strip().lower() for t in favorites.split(',') if t.strip()]
     au, ge = set(), set()
-    for b in CATALOG:
+    for b in SOURCES:
         tl = b['title'].lower()
         for f in favs:
             if f and (f in tl or tl in f):
@@ -597,7 +668,7 @@ async def lookup_specific(title):
         b = res[0]
     else:
         b = {'title': title, 'author': 'Неизвестно', 'pages': 0}
-    b['genre'] = next((c['genre'] for c in CATALOG if c['title'].lower() == b['title'].lower()), '')
+    b['genre'] = next((c['genre'] for c in SOURCES if c['title'].lower() == b['title'].lower()), '')
     return b
 
 
@@ -605,7 +676,7 @@ async def build_candidate_pool(genres, favorites, authors, goal, profile):
     fav_set = {t.strip().lower() for t in favorites.split(',') if t.strip()}
     author_list = [a.strip().lower() for a in authors.split(',') if a.strip()]
     fav_authors, fav_genres = favorite_hints(favorites)
-    all_authors = fav_authors | {b['author'] for b in CATALOG if any(a in b['author'].lower() for a in author_list)}
+    all_authors = fav_authors | {b['author'] for b in SOURCES if any(a in b['author'].lower() for a in author_list)}
     seen, pool = set(), []
 
     def add(b):
@@ -613,11 +684,14 @@ async def build_candidate_pool(genres, favorites, authors, goal, profile):
         if k not in seen and k not in fav_set and k not in profile['disliked_titles']:
             seen.add(k); pool.append(b)
 
-    t0 = [b for b in CATALOG if b['author'] in all_authors]
-    t1 = [b for b in CATALOG if b['genre'] in genres and b['genre'] in fav_genres]
-    t2 = [b for b in CATALOG if b['genre'] in genres]
-    t3 = [b for b in CATALOG if b['genre'] not in genres]
-    for tier in (t0, t1, t2, t3):
+    t0 = [b for b in SOURCES if b['author'] in all_authors]
+    t1 = [b for b in SOURCES if b['genre'] in genres and b['genre'] in fav_genres]
+    t2 = [b for b in SOURCES if b['genre'] in genres]
+    t_classic = [b for b in SOURCES if b['genre'] == 'classic']
+    t_modern = [b for b in SOURCES if b['genre'] == 'modern']
+    t_religion = [b for b in SOURCES if b['genre'] == 'religion']
+    t3 = [b for b in SOURCES if b['genre'] not in genres]
+    for tier in (t0, t1, t2, t_classic, t_modern, t_religion, t3):
         random.shuffle(tier)
         for b in tier: add(b)
     for code in genres[:3]:
@@ -632,18 +706,22 @@ async def build_candidate_pool(genres, favorites, authors, goal, profile):
     return pool
 
 
-async def generate_extra(uid, n):
+async def pick_new_books(uid, n, exclude=()):
     u = get_user(uid)
     if not u or n <= 0:
-        return 0
+        return []
     profile = get_profile(uid)
     books = get_user_books(uid)
     genres = {b['genre'] for b in books if b['genre']} | profile['liked_genres'] | favorite_hints(u['favorites'] or '')[1]
     if not genres:
         genres = set(GENRES.keys())
-    pool = await build_candidate_pool(list(genres), u['favorites'] or '', '', n, profile)
-    existing = {b['title'].lower() for b in books}
-    new = [b for b in pool if b['title'].lower() not in existing][:n]
+    pool = await build_candidate_pool(list(genres), u['favorites'] or '', '', max(n * 3, 12), profile)
+    taken = {b['title'].lower() for b in books} | {t.lower() for t in exclude}
+    return [b for b in pool if b['title'].lower() not in taken][:n]
+
+
+async def generate_extra(uid, n):
+    new = await pick_new_books(uid, n)
     conn = get_connection(); cur = conn.cursor()
     for b in new:
         cur.execute('INSERT INTO user_books (user_id, title, author, genre, total_pages, status) VALUES (?, ?, ?, ?, ?, ?)',
@@ -705,16 +783,16 @@ async def start_onboarding(message, state):
 
 
 async def ask_genres(message, state):
-    await message.answer('🎭 Какие жанры добить в список?\nОтметь несколько, потом «Готово»:', reply_markup=get_genres_keyboard([]))
+    await message.answer('🎭 Какие жанры добить в список?\nОтметь несколько (есть 🆕 современная и 🕊 религия), потом «Готово»:', reply_markup=get_genres_keyboard([]))
     await state.set_state(OnboardingState.choosing_genres)
 
 
 HELP = ('\n\nКоманды:\n/choose — что читать\n/reading — читаю сейчас\n/progress — отметить страницы\n'
-        '/bookmark — фото-закладка (или просто пришли фото)\n/where — где остановился\n/stats — статистика\n'
-        '/streak — серия дней\n/top — рейтинг\n/more — добавить/догенерировать книги\n/year — годовой отчёт\n'
-        '/nudge — «вернись к книге»\n/rate — оценить книгу\n/suggest — подобрать новое\n/add Название — добавить\n'
-        '/plan — план\n/export — файл со списком\n/friends — друзья\n/feed — лента друзей\n/addfriend @ник — добавить друга\n'
-        '/myid — мой id\n/help — список команд\n/reset — заново')
+        '/bookmark — фото-закладка (или просто пришли фото)\n/where — где остановился\n/edit — править список\n'
+        '/stats — статистика\n/streak — серия дней\n/top — рейтинг\n/more — добавить/догенерировать книги\n'
+        '/recs — рекомендации друзей\n/year — годовой отчёт\n/nudge — «вернись к книге»\n/rate — оценить книгу\n'
+        '/suggest — подобрать новое\n/add Название — добавить\n/plan — план\n/export — файл со списком\n'
+        '/friends — друзья\n/feed — лента друзей\n/addfriend @ник — добавить друга\n/myid — мой id\n/help — список команд\n/reset — заново')
 
 
 @dp.message(Command('start'))
@@ -725,6 +803,98 @@ async def cmd_start(message: Message, state: FSMContext):
         await message.answer(build_plan_text(u, get_user_books(u['id'])) + top_preview(u['id']) + HELP)
     else:
         await start_onboarding(message, state)
+
+
+@dp.message(Command('edit'))
+async def cmd_edit(message: Message):
+    uid = message.from_user.id
+    if not get_user(uid): await message.answer('Напиши /start.'); return
+    EDIT_PAGE[uid] = 0
+    text, kb = edit_view(uid)
+    await message.answer(text, reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith('edit_del_'))
+async def edit_del(callback: CallbackQuery):
+    uid = callback.from_user.id
+    bid = int(callback.data.split('_')[2])
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('DELETE FROM user_books WHERE id = ? AND user_id = ?', (bid, uid))
+    conn.commit(); conn.close()
+    text, kb = edit_view(uid)
+    await callback.message.edit_text(text, reply_markup=kb)
+    await callback.answer('Удалено 🗑')
+
+
+@dp.callback_query(F.data.startswith('edit_rep_'))
+async def edit_rep(callback: CallbackQuery):
+    uid = callback.from_user.id
+    bid = int(callback.data.split('_')[2])
+    books = get_user_books(uid)
+    new = await pick_new_books(uid, 1, exclude=[b['title'] for b in books])
+    if not new:
+        await callback.answer('Не нашёл замену'); return
+    nb = new[0]
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('UPDATE user_books SET title = ?, author = ?, genre = ?, total_pages = ?, current_page = 0, status = ?, finished_at = ?, bookmark_file_id = ?, bookmark_page = 0 WHERE id = ? AND user_id = ?',
+                (nb['title'], nb['author'], nb.get('genre', ''), nb.get('pages', 0), 'want_to_read', '', '', bid, uid))
+    conn.commit(); conn.close()
+    text, kb = edit_view(uid)
+    await callback.message.edit_text(text, reply_markup=kb)
+    await callback.answer(f'Заменил на: {nb["title"][:30]}')
+
+
+@dp.callback_query(F.data.in_({'edit_prev', 'edit_next', 'edit_noop', 'edit_done'}))
+async def edit_nav(callback: CallbackQuery):
+    uid = callback.from_user.id
+    if callback.data == 'edit_done':
+        await callback.message.edit_reply_markup(reply_markup=None)
+        await callback.answer('Готово ✅'); return
+    if callback.data == 'edit_prev':
+        EDIT_PAGE[uid] = max(0, EDIT_PAGE.get(uid, 0) - 1)
+    elif callback.data == 'edit_next':
+        EDIT_PAGE[uid] = EDIT_PAGE.get(uid, 0) + 1
+    text, kb = edit_view(uid)
+    await callback.message.edit_text(text, reply_markup=kb)
+    await callback.answer()
+
+
+@dp.message(Command('recs'))
+async def cmd_recs(message: Message):
+    uid = message.from_user.id
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('''SELECT f.title, f.author, f.genre, f.rating, f.note, u.first_name
+                   FROM feedback f
+                   JOIN friends fr ON fr.friend_id = f.user_id
+                   JOIN users u ON u.id = f.user_id
+                   WHERE fr.user_id = ? AND f.rating >= 4
+                   ORDER BY f.rating DESC, f.id DESC LIMIT 10''', (uid,))
+    rows = cur.fetchall(); conn.close()
+    if not rows:
+        await message.answer('Пока друзья ничего не рекомендовали (оценки ⭐4–5). Добавь друзей: /addfriend'); return
+    RECS_CACHE[uid] = [dict(r) for r in rows]
+    lines = ['👥 Что рекомендуют друзья', SEP]
+    b = InlineKeyboardBuilder()
+    for i, r in enumerate(rows):
+        lines.append(f"👤 {r['first_name']}: «{r['title']}» — {r['author']} ⭐{r['rating']}")
+        if r['note']:
+            lines.append(f"   💬 {r['note']}")
+        b.row(InlineKeyboardButton(text=f'➕ {r["title"][:30]}', callback_data=f'rec_add_{i}'))
+    await message.answer('\n'.join(lines), reply_markup=b.as_markup())
+
+
+@dp.callback_query(F.data.startswith('rec_add_'))
+async def rec_add(callback: CallbackQuery):
+    uid = callback.from_user.id
+    i = int(callback.data.split('_')[2])
+    lst = RECS_CACHE.get(uid, [])
+    if i >= len(lst): await callback.answer('Устарело'); return
+    r = lst[i]
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('INSERT INTO user_books (user_id, title, author, genre, total_pages, status) VALUES (?, ?, ?, ?, ?, ?)',
+                (uid, r['title'], r['author'], r.get('genre', ''), 0, 'want_to_read'))
+    conn.commit(); conn.close()
+    await callback.answer(f'Добавил: {r["title"][:30]}')
 
 
 @dp.message(Command('more'))
@@ -1049,7 +1219,7 @@ async def cmd_addfriend(message: Message):
         conn.close(); await message.answer('Уже в друзьях.'); return
     cur.execute('INSERT INTO friends (user_id, friend_id) VALUES (?, ?)', (uid, fid))
     conn.commit(); conn.close()
-    await message.answer(f"🤝 Добавил: {friend['first_name']}. Смотри /friends и /feed")
+    await message.answer(f"🤝 Добавил: {friend['first_name']}. Смотри /friends, /feed и /recs")
     if grant_achievement(uid, 'first_friend'):
         t, d = ACHIEVEMENTS['first_friend']
         await message.answer(f'{t}\n{d}')
@@ -1068,7 +1238,7 @@ async def cmd_friends(message: Message):
         label = f"👤 {r['first_name']}" + (f" (@{r['username']})" if r['username'] else '')
         b.button(text=label[:40], callback_data=f'friend_{r["friend_id"]}')
     b.adjust(1)
-    await message.answer('🤝 Друзья (нажми — прогресс; /feed — лента; /top — рейтинг):', reply_markup=b.as_markup())
+    await message.answer('🤝 Друзья (нажми — прогресс; /feed — лента; /recs — рекомендации; /top — рейтинг):', reply_markup=b.as_markup())
 
 
 @dp.callback_query(F.data.startswith('friend_'))
@@ -1154,6 +1324,9 @@ async def prog_save(message: Message, state: FSMContext):
         t, d = ACHIEVEMENTS.get(code, ('🏅 Ачивка!', ''))
         await message.answer(f'{t}\n{d}')
     if status == 'finished':
+        await state.update_data(rate_id=bid, rate_title=row['title'], rate_author=row['author'], rate_genre=row['genre'])
+        await state.set_state(RatingState.choosing_book)
+        await message.answer('📝 Оставь отзыв о прочитанной книге — это поможет подборкам и друзьям:', reply_markup=get_rating_keyboard(bid))
         u = get_user(uid)
         allb = get_user_books(uid)
         unread = [b for b in allb if b['status'] != 'finished']
@@ -1182,7 +1355,7 @@ async def cmd_add(message: Message):
     await message.answer('🔍 Ищу в интернете...')
     res = await search_books(q, 1)
     book = res[0] if res else {'title': q, 'author': 'Неизвестно', 'pages': 0}
-    genre = next((b['genre'] for b in CATALOG if b['title'].lower() == book['title'].lower()), '')
+    genre = next((b['genre'] for b in SOURCES if b['title'].lower() == book['title'].lower()), '')
     conn = get_connection(); cur = conn.cursor()
     cur.execute('INSERT INTO user_books (user_id, title, author, genre, total_pages, status) VALUES (?, ?, ?, ?, ?, ?)',
                 (uid, book['title'], book['author'], genre, book.get('pages', 0), 'want_to_read'))
@@ -1263,7 +1436,7 @@ async def rate_comment(message: Message, state: FSMContext):
     save_feedback(message.from_user.id, data.get('rate_title', ''), data.get('rate_author', ''), data.get('rate_genre', ''), r['rating'] if r else 3, message.text)
     conn.close()
     await state.clear()
-    await message.answer('Спасибо за отзыв! Учту в подборках. /suggest — новое под твой вкус.')
+    await message.answer('Спасибо за отзыв! Друзья увидят его в /recs. /suggest — новое под твой вкус.')
 
 
 @dp.message(Command('suggest'))
@@ -1385,7 +1558,7 @@ async def genre_sel(callback: CallbackQuery, state: FSMContext):
         if not sel: await callback.answer('Выбери жанр!', show_alert=True); return
         await state.update_data(genres=sel)
         await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.message.answer('🔍 Собираю полный список: твои книги + автодобор до цели...')
+        await callback.message.answer('🔍 Собираю полный список: твои книги + автодобор до цели (классика + современное + духовное)...')
         data = await state.get_data()
         goal = data.get('goal_books', 12)
         favorites = data.get('favorites', '')
@@ -1652,7 +1825,7 @@ async def main():
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Новый порядок онбординга, /more.')
+    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. Отзывы после прочтения, /recs, /edit, разнообразие.')
     await asyncio.Event().wait()
 
 
