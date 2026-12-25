@@ -60,6 +60,7 @@ COMMANDS = [
     ('bookmark', 'Сохранить фото страницы-закладки'),
     ('where', 'Где я остановился (фото)'),
     ('stats', 'Статистика чтения'),
+    ('digest', 'Дайджест за неделю'),
     ('streak', 'Серия дней подряд'),
     ('top', 'Рейтинг: кто больше прочитал'),
     ('more', 'Добавить/догенерировать книги'),
@@ -195,6 +196,10 @@ def msk_now():
 
 def msk_today():
     return msk_now().date()
+
+
+def week_start():
+    return (msk_today() - timedelta(days=6)).isoformat()
 
 
 def progress_bar(cur, total, width=10):
@@ -397,6 +402,48 @@ def stats_text(uid):
     return '\n'.join(lines)
 
 
+def digest_text(uid):
+    u = get_user(uid)
+    if not u: return None
+    start = week_start()
+    books = get_user_books(uid)
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT COALESCE(SUM(pages),0) AS p FROM reading_log WHERE user_id = ? AND day >= ?', (uid, start))
+    pages7 = int(cur.fetchone()['p'] or 0)
+    cur.execute("SELECT COUNT(*) AS c FROM user_books WHERE user_id = ? AND status='finished' AND finished_at >= ?", (uid, start))
+    fin7 = int(cur.fetchone()['c'] or 0)
+    conn.close()
+    streak, best = get_streak(uid)
+    goal = u['goal_books'] or 12
+    finished = [b for b in books if b['status'] == 'finished']
+    reading = [b for b in books if b['status'] == 'reading']
+    lines = [f'📬 Дайджест за неделю · {u["first_name"]}', SEP,
+             f'📄 Страниц за 7 дней: {pages7}',
+             f'✅ Дочитано книг за 7 дней: {fin7}',
+             f'🔥 Серия: {streak} дн. (рекорд {best})',
+             f'🎯 Цель года: {len(finished)}/{goal}',
+             progress_bar(len(finished), goal, 12)]
+    top = [r for r in leaderboard(uid, 7, 'friends') if r['pages'] > 0][:3]
+    if top:
+        lines.append(SEP)
+        lines.append('🏆 Топ друзей за неделю:')
+        for i, r in enumerate(top, 1):
+            you = ' (ты)' if r['uid'] == uid else ''
+            lines.append(f'{i}. {r["name"]}{you} — {r["pages"]} стр.')
+    if reading:
+        lines.append(SEP)
+        lines.append('📖 Что дочитать:')
+        for b in reading[:2]:
+            rem = (b['total_pages'] - b['current_page']) if b['total_pages'] else None
+            lines.append(f"• «{b['title']}» " + (f'осталось {rem} стр.' if rem is not None else f'стр. {b["current_page"]}'))
+    else:
+        lines.append(SEP)
+        lines.append('📖 Сейчас ничего не читаешь. Выбери: /choose')
+    lines.append(SEP)
+    lines.append('Хорошей недели! /progress — отметить страницы.')
+    return '\n'.join(lines)
+
+
 def period_start(days):
     return (msk_today() - timedelta(days=days - 1)).isoformat()
 
@@ -464,6 +511,73 @@ def top_preview(uid):
         lines.append(f'{i}. {r["name"]}{you} — {r["pages"]} стр.')
     lines.append('/top — полный рейтинг (нед/мес/кварт/год)')
     return '\n'.join(lines)
+
+
+def admin_stats_text():
+    start = week_start()
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT COUNT(*) AS c FROM users'); users = cur.fetchone()['c']
+    cur.execute('SELECT COUNT(*) AS c FROM users WHERE created_at >= ?', (start,)); users_new = cur.fetchone()['c']
+    cur.execute('SELECT COUNT(*) AS c FROM user_books'); books = cur.fetchone()['c']
+    cur.execute("SELECT COUNT(*) AS c FROM user_books WHERE status='finished'"); fin = cur.fetchone()['c']
+    cur.execute("SELECT COUNT(*) AS c FROM user_books WHERE status='reading'"); reading = cur.fetchone()['c']
+    cur.execute('SELECT COALESCE(SUM(pages),0) AS p FROM reading_log WHERE day >= ?', (start,)); pages7 = int(cur.fetchone()['p'] or 0)
+    cur.execute('SELECT COUNT(*) AS c, COALESCE(AVG(rating),0) AS a FROM feedback WHERE rating > 0'); fr = cur.fetchone()
+    cur.execute("SELECT COUNT(*) AS c, COALESCE(SUM(amount),0) AS s FROM donations WHERE currency='XTR'"); dr = cur.fetchone()
+    cur.execute('SELECT COUNT(*) AS c FROM reports WHERE answered = 0'); rep_open = cur.fetchone()['c']
+    cur.execute('SELECT COUNT(*) AS c FROM reports WHERE answered = 1'); rep_done = cur.fetchone()['c']
+    cur.execute('SELECT COUNT(*) AS c FROM friends'); friends = cur.fetchone()['c']
+    conn.close()
+    lines = ['📊 Админ-панель', SEP,
+             f'👥 Пользователей: {users} (новых за 7 дн: {users_new})',
+             f'📚 Книг в планах: {books} · дочитано: {fin} · читают сейчас: {reading}',
+             f'📄 Страниц за 7 дней: {pages7}',
+             f'⭐ Оценок: {fr["c"]} · средняя: {float(fr["a"] or 0):.1f}',
+             f'💰 Донатов Stars: {dr["c"]} на {dr["s"]} ⭐',
+             f'🛠 Жалоб: открытых {rep_open} / отвечено {rep_done}',
+             f'🤝 Связей друзей: {friends}',
+             SEP, '🏆 Топ за 7 дней (все):']
+    for i, r in enumerate([x for x in leaderboard(ADMIN_ID, 7, 'all') if x['pages'] > 0][:5], 1):
+        lines.append(f'{i}. {r["name"]} — {r["pages"]} стр.')
+    return '\n'.join(lines)
+
+
+def admin_reports_text():
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT id, user_id, username, text, answered FROM reports ORDER BY id DESC LIMIT 15')
+    rows = cur.fetchall(); conn.close()
+    if not rows:
+        return '🛠 Жалоб пока нет.'
+    lines = ['🛠 Последние обращения:', SEP]
+    for r in rows:
+        mark = '✅' if r['answered'] else '🆕'
+        lines.append(f"{mark} #{r['id']} @{r['username'] or r['user_id']}: {r['text'][:80]}")
+    lines.append(SEP)
+    lines.append('Ответ: /reply <id> <текст>')
+    return '\n'.join(lines)
+
+
+def admin_donates_text():
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT username, amount, currency, created_at FROM donations ORDER BY id DESC LIMIT 15')
+    rows = cur.fetchall()
+    cur.execute("SELECT COUNT(*) AS c, COALESCE(SUM(amount),0) AS s FROM donations WHERE currency='XTR'"); tot = cur.fetchone()
+    conn.close()
+    lines = [f'💰 Донаты: всего Stars {tot["s"]} ⭐ ({tot["c"]} шт.)', SEP]
+    if not rows:
+        lines.append('Пока нет.')
+    for r in rows:
+        lines.append(f"@{r['username'] or '—'}: {r['amount']} {r['currency']} · {str(r['created_at'])[:10]}")
+    return '\n'.join(lines)
+
+
+def admin_keyboard():
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text='🔄 Обновить', callback_data='astats_refresh'))
+    b.row(InlineKeyboardButton(text='🛠 Жалобы', callback_data='astats_reports'),
+          InlineKeyboardButton(text='💰 Донаты', callback_data='astats_donates'))
+    b.row(InlineKeyboardButton(text='🏆 Топ недели', callback_data='astats_top'))
+    return b.as_markup()
 
 
 def year_report(uid):
@@ -850,7 +964,7 @@ async def do_add(message: Message, query: str):
 
 HELP = ('\n\nКоманды (или кнопки внизу):\n/choose — что читать\n/reading — читаю сейчас\n/progress — отметить страницы\n'
         '/bookmark — фото-закладка (или просто пришли фото)\n/where — где остановился\n/edit — править список\n'
-        '/stats — статистика\n/streak — серия дней\n/top — рейтинг\n/more — добавить/догенерировать книги\n'
+        '/stats — статистика\n/digest — дайджест за неделю\n/streak — серия дней\n/top — рейтинг\n/more — добавить книги\n'
         '/recs — рекомендации друзей\n/year — годовой отчёт\n/nudge — «вернись к книге»\n/rate — оценить книгу\n'
         '/suggest — подобрать новое\n/add Название — добавить\n/plan — план\n/export — файл со списком\n'
         '/friends — друзья\n/feed — лента друзей\n/addfriend @ник — добавить друга\n/report — сообщить о проблеме\n'
@@ -870,6 +984,37 @@ async def cmd_start(message: Message, state: FSMContext):
 @dp.message(Command('menu'))
 async def cmd_menu(message: Message):
     await message.answer('⌨️ Кнопки внизу. Команды /... тоже работают.', reply_markup=MAIN_KB)
+
+
+@dp.message(Command('astats'))
+async def cmd_astats(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer('Команда только для разработчика.'); return
+    await message.answer(admin_stats_text(), reply_markup=admin_keyboard())
+
+
+@dp.callback_query(F.data.startswith('astats_'))
+async def astats_switch(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer('Только для разработчика'); return
+    action = callback.data.split('_')[1]
+    if action == 'reports':
+        txt = admin_reports_text()
+    elif action == 'donates':
+        txt = admin_donates_text()
+    elif action == 'top':
+        txt = top_text(ADMIN_ID, 7, 'all')
+    else:
+        txt = admin_stats_text()
+    await callback.message.edit_text(txt, reply_markup=admin_keyboard())
+    await callback.answer()
+
+
+@dp.message(Command('digest'))
+async def cmd_digest(message: Message):
+    txt = digest_text(message.from_user.id)
+    if not txt: await message.answer('Напиши /start.'); return
+    await message.answer(txt)
 
 
 @dp.message(Command('report'))
@@ -915,18 +1060,7 @@ async def report_text(message: Message, state: FSMContext):
 async def cmd_reports(message: Message):
     if message.from_user.id != ADMIN_ID:
         await message.answer('Команда только для разработчика.'); return
-    conn = get_connection(); cur = conn.cursor()
-    cur.execute('SELECT id, user_id, username, text, answered FROM reports ORDER BY id DESC LIMIT 15')
-    rows = cur.fetchall(); conn.close()
-    if not rows:
-        await message.answer('Жалоб пока нет.'); return
-    lines = ['🛠 Последние обращения:', SEP]
-    for r in rows:
-        mark = '✅' if r['answered'] else '🆕'
-        lines.append(f"{mark} #{r['id']} @{r['username'] or r['user_id']}: {r['text'][:80]}")
-    lines.append(SEP)
-    lines.append('Ответ: /reply <id> <текст>')
-    await message.answer('\n'.join(lines))
+    await message.answer(admin_reports_text())
 
 
 @dp.message(Command('reply'))
@@ -1899,7 +2033,7 @@ async def day_sel(callback: CallbackQuery, state: FSMContext):
     await callback.message.edit_reply_markup(reply_markup=get_days_keyboard(sel)); await callback.answer()
 
 
-# === КНОПКИ ГЛАВНОГО МЕНЮ (дублируют команды) ===
+# === КНОПКИ ГЛАВНОГО МЕНЮ ===
 
 @dp.message(F.text == '📚 План')
 async def btn_plan(message: Message):
@@ -2038,6 +2172,27 @@ async def send_nudges():
         await asyncio.sleep(1800)
 
 
+async def send_weekly_digest():
+    while True:
+        now = msk_now()
+        if now.weekday() == 0 and now.hour == 9:
+            weekkey = now.strftime('%Y-%m-%d')
+            conn = get_connection(); cur = conn.cursor()
+            cur.execute('SELECT * FROM users')
+            for u in cur.fetchall():
+                if (u['last_weekly_digest'] or '') == weekkey:
+                    continue
+                txt = digest_text(u['id'])
+                if not txt:
+                    continue
+                try:
+                    await bot.send_message(u['id'], txt)
+                    cur.execute('UPDATE users SET last_weekly_digest = ? WHERE id = ?', (weekkey, u['id'])); conn.commit()
+                except Exception as e: logging.error(e)
+            conn.close()
+        await asyncio.sleep(3600)
+
+
 async def send_year_reports():
     while True:
         now = msk_now()
@@ -2085,11 +2240,12 @@ async def main():
     except Exception as e:
         logging.warning(f'set_my_commands: {e}')
     asyncio.create_task(send_daily_reminders()); asyncio.create_task(send_nudges())
-    asyncio.create_task(send_year_reports()); asyncio.create_task(keep_alive()); asyncio.create_task(run_polling())
+    asyncio.create_task(send_weekly_digest()); asyncio.create_task(send_year_reports())
+    asyncio.create_task(keep_alive()); asyncio.create_task(run_polling())
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. Кнопки-меню, /report, /donate (Stars+СБП).')
+    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. Админ-панель /astats, weekly-дайджест /digest.')
     await asyncio.Event().wait()
 
 
