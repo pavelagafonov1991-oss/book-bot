@@ -13,7 +13,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, BufferedInputFile, BotCommand
+from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, BufferedInputFile, BotCommand, LabeledPrice
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from database import get_connection
@@ -24,6 +24,8 @@ except ModuleNotFoundError:
 
 BOT_TOKEN = os.environ.get('BOT_TOKEN')
 SERVICE_URL = os.environ.get('RENDER_EXTERNAL_URL', 'https://book-bot-wqfa.onrender.com')
+ADMIN_ID = int(os.environ.get('ADMIN_ID') or 0)
+DONATE_URL = os.environ.get('DONATE_URL', '')
 MOSCOW_OFFSET = 3
 PAGE_SIZE = 5
 EDIT_SIZE = 5
@@ -56,6 +58,8 @@ COMMANDS = [
     ('friends', 'Друзья и их прогресс'),
     ('feed', 'Лента друзей: что читают/прочитали'),
     ('addfriend', 'Добавить друга'),
+    ('report', 'Сообщить о проблеме / обратная связь'),
+    ('donate', 'Поддержать проект (добровольно)'),
     ('myid', 'Мой id и username'),
     ('help', 'Список команд (закрепить)'),
     ('reset', 'Настроить заново'),
@@ -83,7 +87,6 @@ GENRES = {
 }
 GENRE_VARIANTS = {c: [g['query'], g['query'] + ' роман', g['query'] + ' бестселлер', g['query'] + ' книги'] for c, g in GENRES.items()}
 
-# Современные бестселлеры + духовная литература (дополнение к каталогу)
 SUPPLEMENT = [
     {'title': 'Тревожные люди', 'author': 'Фредрик Бакман', 'pages': 416, 'genre': 'modern'},
     {'title': 'Вторая жизнь Уве', 'author': 'Фредрик Бакман', 'pages': 384, 'genre': 'modern'},
@@ -161,6 +164,10 @@ class ProgressState(StatesGroup):
 class BookmarkState(StatesGroup):
     choosing_book = State()
     waiting_photo = State()
+
+
+class ReportState(StatesGroup):
+    waiting = State()
 
 
 def msk_now():
@@ -596,6 +603,16 @@ def more_keyboard():
     return b.as_markup()
 
 
+def donate_keyboard():
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text='⭐ 50', callback_data='donate_50'),
+          InlineKeyboardButton(text='⭐ 100', callback_data='donate_100'),
+          InlineKeyboardButton(text='⭐ 250', callback_data='donate_250'))
+    if DONATE_URL:
+        b.row(InlineKeyboardButton(text='💳 Карта / СБП / Boosty', url=DONATE_URL))
+    return b.as_markup()
+
+
 def edit_view(uid):
     page = EDIT_PAGE.get(uid, 0)
     books = get_user_books(uid)
@@ -633,6 +650,14 @@ def nudge_view(u):
     b.row(InlineKeyboardButton(text=('🔕 Выключить' if en else '🔔 Включить'), callback_data='nudge_toggle'))
     b.row(*[InlineKeyboardButton(text=(f'✅ {n} дн.' if n == days else f'{n} дн.'), callback_data=f'nudge_days_{n}') for n in (2, 3, 5, 7)])
     return text, b.as_markup()
+
+
+async def notify_admin(text):
+    if ADMIN_ID:
+        try:
+            await bot.send_message(ADMIN_ID, text)
+        except Exception as e:
+            logging.error(f'notify_admin: {e}')
 
 
 async def search_books(query, max_results=10, start_index=0):
@@ -792,7 +817,8 @@ HELP = ('\n\nКоманды:\n/choose — что читать\n/reading — чи
         '/stats — статистика\n/streak — серия дней\n/top — рейтинг\n/more — добавить/догенерировать книги\n'
         '/recs — рекомендации друзей\n/year — годовой отчёт\n/nudge — «вернись к книге»\n/rate — оценить книгу\n'
         '/suggest — подобрать новое\n/add Название — добавить\n/plan — план\n/export — файл со списком\n'
-        '/friends — друзья\n/feed — лента друзей\n/addfriend @ник — добавить друга\n/myid — мой id\n/help — список команд\n/reset — заново')
+        '/friends — друзья\n/feed — лента друзей\n/addfriend @ник — добавить друга\n/report — сообщить о проблеме\n'
+        '/donate — поддержать проект\n/myid — мой id\n/help — список команд\n/reset — заново')
 
 
 @dp.message(Command('start'))
@@ -803,6 +829,124 @@ async def cmd_start(message: Message, state: FSMContext):
         await message.answer(build_plan_text(u, get_user_books(u['id'])) + top_preview(u['id']) + HELP)
     else:
         await start_onboarding(message, state)
+
+
+@dp.message(Command('report'))
+async def cmd_report(message: Message, state: FSMContext):
+    await state.set_state(ReportState.waiting)
+    await message.answer('🛠 Опиши, что не работает или что улучшить. Можно приложить фото/скриншот. Я передам разработчику.')
+
+
+@dp.message(ReportState.waiting, F.photo)
+async def report_photo(message: Message, state: FSMContext):
+    text = message.caption or '(скриншот без текста)'
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('INSERT INTO reports (user_id, username, text) VALUES (?, ?, ?)',
+                (message.from_user.id, message.from_user.username or '', text))
+    conn.commit()
+    cur.execute('SELECT MAX(id) AS i FROM reports WHERE user_id = ?', (message.from_user.id,))
+    rid = cur.fetchone()['i']; conn.close()
+    await state.clear()
+    await notify_admin(f'🛠 Жалоба #{rid} от {message.from_user.first_name} (@{message.from_user.username or "—"}, id {message.from_user.id}):\n{text}')
+    if ADMIN_ID:
+        try:
+            await bot.send_photo(ADMIN_ID, message.photo[-1].file_id, caption=f'🛠 Жалоба #{rid}')
+        except Exception as e:
+            logging.error(e)
+    await message.answer(f'✅ Спасибо! Обращение #{rid} передано разработчику. Ответ придёт сюда.')
+
+
+@dp.message(ReportState.waiting)
+async def report_text(message: Message, state: FSMContext):
+    if not message.text: return
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('INSERT INTO reports (user_id, username, text) VALUES (?, ?, ?)',
+                (message.from_user.id, message.from_user.username or '', message.text))
+    conn.commit()
+    cur.execute('SELECT MAX(id) AS i FROM reports WHERE user_id = ?', (message.from_user.id,))
+    rid = cur.fetchone()['i']; conn.close()
+    await state.clear()
+    await notify_admin(f'🛠 Жалоба #{rid} от {message.from_user.first_name} (@{message.from_user.username or "—"}, id {message.from_user.id}):\n{message.text}')
+    await message.answer(f'✅ Спасибо! Обращение #{rid} передано разработчику. Ответ придёт сюда.')
+
+
+@dp.message(Command('reports'))
+async def cmd_reports(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer('Команда только для разработчика.'); return
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT id, user_id, username, text, answered FROM reports ORDER BY id DESC LIMIT 15')
+    rows = cur.fetchall(); conn.close()
+    if not rows:
+        await message.answer('Жалоб пока нет.'); return
+    lines = ['🛠 Последние обращения:', SEP]
+    for r in rows:
+        mark = '✅' if r['answered'] else '🆕'
+        lines.append(f"{mark} #{r['id']} @{r['username'] or r['user_id']}: {r['text'][:80]}")
+    lines.append(SEP)
+    lines.append('Ответ: /reply <id> <текст>')
+    await message.answer('\n'.join(lines))
+
+
+@dp.message(Command('reply'))
+async def cmd_reply(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer('Команда только для разработчика.'); return
+    parts = message.text.split(maxsplit=2)
+    if len(parts) < 3:
+        await message.answer('Формат: /reply <id> <текст>'); return
+    rid = int(parts[1]); txt = parts[2]
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT user_id FROM reports WHERE id = ?', (rid,))
+    row = cur.fetchone()
+    if not row:
+        conn.close(); await message.answer('Обращение не найдено.'); return
+    cur.execute('UPDATE reports SET answered = 1 WHERE id = ?', (rid,))
+    conn.commit(); conn.close()
+    try:
+        await bot.send_message(row['user_id'], f'💬 Ответ разработчика по обращению #{rid}:\n{txt}')
+        await message.answer(f'✅ Ответ отправлен по #{rid}.')
+    except Exception as e:
+        await message.answer(f'Не удалось отправить: {e}')
+
+
+@dp.message(Command('donate'))
+async def cmd_donate(message: Message):
+    await message.answer(
+        '💛 Проект бесплатный и развивается на энтузиазме.\n'
+        'Если бот помогает тебе читать больше — можно добровольно поддержать:\n'
+        '⭐ Telegram Stars (оплата внутри Telegram) или по ссылке ниже.\n'
+        'Спасибо, что ты с нами! 📚',
+        reply_markup=donate_keyboard())
+
+
+@dp.callback_query(F.data.startswith('donate_'))
+async def donate_invoice(callback: CallbackQuery):
+    amount = int(callback.data.split('_')[1])
+    await callback.message.answer_invoice(
+        title='Поддержка книжного бота',
+        description='Добровольное пожертвование на развитие проекта',
+        payload=f'donate_{callback.from_user.id}_{amount}',
+        provider_token='',
+        currency='XTR',
+        prices=[LabeledPrice(label='Пожертвование', amount=amount)])
+    await callback.answer()
+
+
+@dp.pre_checkout_query()
+async def pre_checkout(q):
+    await q.answer(ok=True)
+
+
+@dp.message(F.successful_payment)
+async def successful_payment(message: Message):
+    sp = message.successful_payment
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('INSERT INTO donations (user_id, username, amount, currency) VALUES (?, ?, ?, ?)',
+                (message.from_user.id, message.from_user.username or '', sp.total_amount, sp.currency))
+    conn.commit(); conn.close()
+    await message.answer('💛 Огромное спасибо за поддержку! Ты помогаешь проекту расти. 📚')
+    await notify_admin(f'💰 Донат: {sp.total_amount} {sp.currency} от {message.from_user.first_name} (@{message.from_user.username or "—"}, id {message.from_user.id})')
 
 
 @dp.message(Command('edit'))
@@ -1825,7 +1969,7 @@ async def main():
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. Отзывы после прочтения, /recs, /edit, разнообразие.')
+    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. /report, /donate (Stars), отзывы, /recs, /edit.')
     await asyncio.Event().wait()
 
 
