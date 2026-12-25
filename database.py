@@ -102,6 +102,12 @@ def _init_postgres():
     cur.execute('''CREATE TABLE IF NOT EXISTS reading_log (
         id BIGSERIAL PRIMARY KEY, user_id BIGINT, day TEXT,
         pages INTEGER DEFAULT 0, UNIQUE(user_id, day))''')
+    cur.execute('''CREATE TABLE IF NOT EXISTS reports (
+        id BIGSERIAL PRIMARY KEY, user_id BIGINT, username TEXT, text TEXT,
+        answered INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
+    cur.execute('''CREATE TABLE IF NOT EXISTS donations (
+        id BIGSERIAL PRIMARY KEY, user_id BIGINT, username TEXT,
+        amount INTEGER, currency TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
     conn.commit(); conn.close()
     print('✅ База данных готова (Neon PostgreSQL) — память вечная')
 
@@ -162,6 +168,12 @@ def _init_sqlite():
     cur.execute('''CREATE TABLE IF NOT EXISTS reading_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, day TEXT,
         pages INTEGER DEFAULT 0, UNIQUE(user_id, day))''')
+    cur.execute('''CREATE TABLE IF NOT EXISTS reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, username TEXT, text TEXT,
+        answered INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
+    cur.execute('''CREATE TABLE IF NOT EXISTS donations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, username TEXT,
+        amount INTEGER, currency TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
     conn.commit(); conn.close()
     print('✅ База данных готова (SQLite)')
 
