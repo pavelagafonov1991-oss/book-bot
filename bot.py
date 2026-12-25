@@ -11,7 +11,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, BufferedInputFile
+from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, BufferedInputFile, BotCommand
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from database import get_connection
@@ -28,6 +28,26 @@ PAGE_SIZE = 5
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
+
+COMMANDS = [
+    ('start', 'План и главное меню'),
+    ('plan', 'Мой план на год'),
+    ('choose', 'Выбрать, что читать'),
+    ('reading', 'Что читаю сейчас'),
+    ('progress', 'Отметить прочитанные страницы'),
+    ('stats', 'Статистика чтения'),
+    ('streak', 'Серия дней подряд'),
+    ('nudge', 'Напоминание «вернись к книге»'),
+    ('rate', 'Оценить книгу'),
+    ('suggest', 'Подобрать новое по вкусу'),
+    ('add', 'Добавить книгу по названию'),
+    ('export', 'Файл со списком и прогрессом'),
+    ('friends', 'Друзья и их прогресс'),
+    ('addfriend', 'Добавить друга'),
+    ('myid', 'Мой id и username'),
+    ('help', 'Список команд (закрепить)'),
+    ('reset', 'Настроить заново'),
+]
 
 DAY_NAMES = {'mon': 'Пн', 'tue': 'Вт', 'wed': 'Ср', 'thu': 'Чт', 'fri': 'Пт', 'sat': 'Сб', 'sun': 'Вс', 'everyday': 'Каждый день'}
 GENRES = {
@@ -59,7 +79,7 @@ ACHIEVEMENTS = {
     'first_friend': ('🤝 Первый друг!', 'Теперь читать веселее вместе.'),
     'streak_3': ('🔥 3 дня подряд!', 'Три дня чтения подряд. Привычка зарождается.'),
     'streak_7': ('🔥🔥 7 дней подряд!', 'Неделя чтения без пропусков. Мощно!'),
-    'streak_30': ('🔥🔥🔥 30 дней подряд!', 'Месяц чтения каждый день. Легенда!'),
+    'streak_30': ('🔥🔥 30 дней подряд!', 'Месяц чтения каждый день. Легенда!'),
 }
 
 
@@ -96,6 +116,16 @@ def get_user_books(uid):
     conn = get_connection(); cur = conn.cursor()
     cur.execute('SELECT * FROM user_books WHERE user_id = ? ORDER BY id', (uid,))
     r = cur.fetchall(); conn.close(); return r
+
+
+def days_since_reading(uid):
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT MAX(day) AS d FROM reading_log WHERE user_id = ? AND pages > 0', (uid,))
+    row = cur.fetchone(); conn.close()
+    if not row or not row['d']:
+        return 999
+    last = datetime.strptime(row['d'], '%Y-%m-%d').date()
+    return (msk_today() - last).days
 
 
 def log_reading(uid, pages):
@@ -347,6 +377,18 @@ def get_rating_keyboard(bid):
     return b.as_markup()
 
 
+def nudge_view(u):
+    en = u['nudge_enabled']; days = u['nudge_days'] or 2
+    text = (f"🔔 Напоминание «вернись к книге»\n"
+            f"Сейчас: {'включено ✅' if en else 'выключено 🔕'}\n"
+            f"Порог: {days} дн. без отметок чтения.\n\n"
+            f"Если ты не отмечаешь прогресс {days}+ дн., вечером (18–22 МСК) пришлю мягкое напоминание с текущей книгой и остатком страниц. В такие дни обычное напоминание не дублируется.")
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text=('🔕 Выключить' if en else '🔔 Включить'), callback_data='nudge_toggle'))
+    b.row(*[InlineKeyboardButton(text=(f'✅ {n} дн.' if n == days else f'{n} дн.'), callback_data=f'nudge_days_{n}') for n in (2, 3, 5, 7)])
+    return text, b.as_markup()
+
+
 async def search_books(query, max_results=10, start_index=0):
     url = 'https://www.googleapis.com/books/v1/volumes'
     params = {'q': query, 'maxResults': max_results, 'startIndex': start_index, 'langRestrict': 'ru'}
@@ -463,9 +505,9 @@ async def ask_genres(message, state):
 
 
 HELP = ('\n\nКоманды:\n/choose — что читать\n/reading — читаю сейчас\n/progress — отметить страницы\n'
-        '/stats — статистика\n/streak — серия дней\n/rate — оценить книгу\n/suggest — подобрать новое\n'
-        '/add Название — добавить\n/plan — план\n/export — файл со списком\n/friends — друзья\n'
-        '/addfriend @ник — добавить друга\n/myid — мой id\n/reset — заново')
+        '/stats — статистика\n/streak — серия дней\n/nudge — «вернись к книге»\n/rate — оценить книгу\n'
+        '/suggest — подобрать новое\n/add Название — добавить\n/plan — план\n/export — файл со списком\n'
+        '/friends — друзья\n/addfriend @ник — добавить друга\n/myid — мой id\n/help — список команд\n/reset — заново')
 
 
 @dp.message(Command('start'))
@@ -476,6 +518,21 @@ async def cmd_start(message: Message, state: FSMContext):
         await message.answer(build_plan_text(u, get_user_books(u['id'])) + HELP)
     else:
         await start_onboarding(message, state)
+
+
+@dp.message(Command('help'))
+async def cmd_help(message: Message):
+    lines = ['📖 Команды бота:', '']
+    for c, d in COMMANDS:
+        lines.append(f'/{c} — {d}')
+    lines.append('')
+    lines.append('Подсказка: нажми «Меню» или введи / — список команд появится сам.')
+    msg = await message.answer('\n'.join(lines))
+    if message.chat.type == 'private':
+        try:
+            await bot.pin_chat_message(chat_id=message.chat.id, message_id=msg.message_id, disable_notification=True)
+        except Exception as e:
+            logging.warning(f'pin: {e}')
 
 
 @dp.message(Command('plan'))
@@ -508,6 +565,40 @@ async def cmd_streak(message: Message):
     else:
         lines.append('Начни сегодня: /choose → /progress')
     await message.answer('\n'.join(lines))
+
+
+@dp.message(Command('nudge'))
+async def cmd_nudge(message: Message):
+    u = get_user(message.from_user.id)
+    if not u: await message.answer('Напиши /start.'); return
+    text, kb = nudge_view(u)
+    await message.answer(text, reply_markup=kb)
+
+
+@dp.callback_query(F.data == 'nudge_toggle')
+async def nudge_toggle(callback: CallbackQuery):
+    uid = callback.from_user.id
+    u = get_user(uid)
+    if not u: await callback.answer('Нет профиля'); return
+    new = 0 if u['nudge_enabled'] else 1
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('UPDATE users SET nudge_enabled = ? WHERE id = ?', (new, uid))
+    conn.commit(); conn.close()
+    text, kb = nudge_view(get_user(uid))
+    await callback.message.edit_text(text, reply_markup=kb)
+    await callback.answer('Сохранено ✅')
+
+
+@dp.callback_query(F.data.startswith('nudge_days_'))
+async def nudge_days(callback: CallbackQuery):
+    uid = callback.from_user.id
+    n = int(callback.data.split('_')[2])
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('UPDATE users SET nudge_days = ? WHERE id = ?', (n, uid))
+    conn.commit(); conn.close()
+    text, kb = nudge_view(get_user(uid))
+    await callback.message.edit_text(text, reply_markup=kb)
+    await callback.answer(f'Порог: {n} дн. ✅')
 
 
 @dp.message(Command('export'))
@@ -1035,14 +1126,55 @@ async def send_daily_reminders():
         cur.execute('SELECT * FROM users WHERE reminder_time = ?', (ts,))
         for u in cur.fetchall():
             d = u['reminder_days'] or 'everyday'
-            if (('everyday' in d) or (ds in d.split(','))) and u['last_reminder_date'] != date:
-                try:
-                    streak, _ = get_streak(u['id'])
-                    extra = f'\n🔥 Твоя серия: {streak} дн. Не прерывай!' if streak > 0 else ''
-                    await bot.send_message(u['id'], f"🌙 Привет, {u['first_name']}! Время почитать.\nЦель: {u['goal_books']} книг. 10 страниц сегодня — шаг вперёд. 📖{extra}")
-                    cur.execute('UPDATE users SET last_reminder_date = ? WHERE id = ?', (date, u['id'])); conn.commit()
-                except Exception as e: logging.error(e)
+            if not (('everyday' in d) or (ds in d.split(','))):
+                continue
+            if u['last_reminder_date'] == date:
+                continue
+            gap = days_since_reading(u['id'])
+            if (u['nudge_enabled'] or 0) and gap >= (u['nudge_days'] or 2):
+                continue
+            try:
+                streak, _ = get_streak(u['id'])
+                extra = f'\n🔥 Твоя серия: {streak} дн. Не прерывай!' if streak > 0 else ''
+                await bot.send_message(u['id'], f"🌙 Привет, {u['first_name']}! Время почитать.\nЦель: {u['goal_books']} книг. 10 страниц сегодня — шаг вперёд. 📖{extra}")
+                cur.execute('UPDATE users SET last_reminder_date = ? WHERE id = ?', (date, u['id'])); conn.commit()
+            except Exception as e: logging.error(e)
         conn.close(); await asyncio.sleep(30)
+
+
+async def send_nudges():
+    while True:
+        now = datetime.now(timezone.utc) + timedelta(hours=MOSCOW_OFFSET)
+        if 18 <= now.hour <= 22:
+            today = now.strftime('%Y-%m-%d')
+            conn = get_connection(); cur = conn.cursor()
+            cur.execute('SELECT * FROM users WHERE nudge_enabled = 1')
+            for u in cur.fetchall():
+                if u['last_nudge_date'] == today:
+                    continue
+                gap = days_since_reading(u['id'])
+                if gap < (u['nudge_days'] or 2):
+                    continue
+                books = [b for b in get_user_books(u['id']) if b['status'] == 'reading']
+                if not books:
+                    continue
+                b = books[0]
+                remaining = (b['total_pages'] - b['current_page']) if b['total_pages'] else None
+                rem_txt = f'Осталось: {remaining} стр.' if remaining is not None else 'Остаток посчитаем вместе 🙂'
+                _, best = get_streak(u['id'])
+                absent = 'давно не было отметок' if gap == 999 else f'тебя не было {gap} дн.'
+                msg = (f"📖 Привет, {u['first_name']}! Книга скучает.\n"
+                       f"«{b['title']}» — {b['author']}\n"
+                       f"Прочитано: {b['current_page']}/{b['total_pages'] or '?'} стр. {rem_txt}\n"
+                       f"После последней отметки {absent}. Даже 10 страниц сегодня вернут ритм.\n"
+                       f"🏆 Рекорд серии: {best} дн. Побьём?\n"
+                       f"Отметить: /progress")
+                try:
+                    await bot.send_message(u['id'], msg)
+                    cur.execute('UPDATE users SET last_nudge_date = ? WHERE id = ?', (today, u['id'])); conn.commit()
+                except Exception as e: logging.error(e)
+            conn.close()
+        await asyncio.sleep(1800)
 
 
 async def keep_alive():
@@ -1065,11 +1197,17 @@ async def handle_root(request):
 
 
 async def main():
-    asyncio.create_task(send_daily_reminders()); asyncio.create_task(keep_alive()); asyncio.create_task(run_polling())
+    try:
+        await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in COMMANDS])
+        logging.info('Меню команд зарегистрировано в Telegram')
+    except Exception as e:
+        logging.warning(f'set_my_commands: {e}')
+    asyncio.create_task(send_daily_reminders()); asyncio.create_task(send_nudges())
+    asyncio.create_task(keep_alive()); asyncio.create_task(run_polling())
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Стрики, ачивки, друзья, /export.')
+    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Меню команд, /help-закреп, стрики, nudge.')
     await asyncio.Event().wait()
 
 
