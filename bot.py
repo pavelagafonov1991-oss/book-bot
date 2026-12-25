@@ -600,10 +600,10 @@ async def ask_genres(message, state):
 
 
 HELP = ('\n\nКоманды:\n/choose — что читать\n/reading — читаю сейчас\n/progress — отметить страницы\n'
-        '/bookmark — фото-закладка\n/where — где остановился\n/stats — статистика\n/streak — серия дней\n'
-        '/year — годовой отчёт\n/nudge — «вернись к книге»\n/rate — оценить книгу\n/suggest — подобрать новое\n'
-        '/add Название — добавить\n/plan — план\n/export — файл со списком\n/friends — друзья\n/feed — лента друзей\n'
-        '/addfriend @ник — добавить друга\n/myid — мой id\n/help — список команд\n/reset — заново')
+        '/bookmark — фото-закладка (или просто пришли фото)\n/where — где остановился\n/stats — статистика\n'
+        '/streak — серия дней\n/year — годовой отчёт\n/nudge — «вернись к книге»\n/rate — оценить книгу\n'
+        '/suggest — подобрать новое\n/add Название — добавить\n/plan — план\n/export — файл со списком\n'
+        '/friends — друзья\n/feed — лента друзей\n/addfriend @ник — добавить друга\n/myid — мой id\n/help — список команд\n/reset — заново')
 
 
 @dp.message(Command('start'))
@@ -705,6 +705,21 @@ async def nudge_days(callback: CallbackQuery):
     await callback.answer(f'Порог: {n} дн. ✅')
 
 
+async def _save_bookmark(message: Message, bid: int):
+    fid = message.photo[-1].file_id
+    caption = message.caption or ''
+    try:
+        page = int(caption.strip())
+    except ValueError:
+        page = 0
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('UPDATE user_books SET bookmark_file_id = ?, bookmark_page = ?, bookmark_note = ? WHERE id = ? AND user_id = ?',
+                (fid, page, caption, bid, message.from_user.id))
+    cur.execute('SELECT * FROM user_books WHERE id = ?', (bid,))
+    bk = cur.fetchone(); conn.commit(); conn.close()
+    await message.answer('🔖 Закладка сохранена!\n' + book_card(bk) + '\n\nВернуться: /where')
+
+
 @dp.message(Command('bookmark'))
 async def cmd_bookmark(message: Message, state: FSMContext):
     uid = message.from_user.id
@@ -738,21 +753,10 @@ async def bm_pick(callback: CallbackQuery, state: FSMContext):
 async def bm_save(message: Message, state: FSMContext):
     data = await state.get_data()
     bid = data.get('bm_id')
-    if not bid: await state.clear(); return
-    fid = message.photo[-1].file_id
-    caption = message.caption or ''
-    page = 0
-    try:
-        page = int(caption.strip())
-    except ValueError:
-        page = 0
-    conn = get_connection(); cur = conn.cursor()
-    cur.execute('UPDATE user_books SET bookmark_file_id = ?, bookmark_page = ?, bookmark_note = ? WHERE id = ? AND user_id = ?',
-                (fid, page, caption, bid, message.from_user.id))
-    cur.execute('SELECT * FROM user_books WHERE id = ?', (bid,))
-    bk = cur.fetchone(); conn.commit(); conn.close()
+    if not bid:
+        await state.clear(); return
     await state.clear()
-    await message.answer('🔖 Закладка сохранена!\n' + book_card(bk) + '\n\nВернуться: /where')
+    await _save_bookmark(message, bid)
 
 
 @dp.message(BookmarkState.waiting_photo)
@@ -765,12 +769,32 @@ async def cmd_where(message: Message):
     uid = message.from_user.id
     books = [b for b in get_user_books(uid) if b['status'] == 'reading' and b['bookmark_file_id']]
     if not books:
-        await message.answer('Закладок пока нет. Сохрани: /bookmark'); return
+        await message.answer('Закладок пока нет. Сохрани: /bookmark или просто пришли фото страницы.'); return
     for b in books:
         cap = f"🔖 «{b['title']}» — {b['author']}\nСтраница: {b['bookmark_page'] or '?'}"
         if b['bookmark_note'] and not str(b['bookmark_note']).isdigit():
             cap += f"\n{b['bookmark_note']}"
         await message.answer_photo(photo=b['bookmark_file_id'], caption=cap)
+
+
+@dp.message(F.photo)
+async def auto_bookmark(message: Message, state: FSMContext):
+    if await state.get_state():
+        return
+    uid = message.from_user.id
+    books = [b for b in get_user_books(uid) if b['status'] == 'reading']
+    if not books:
+        await message.answer('📷 Фото получил, но сначала выбери книгу: /choose')
+        return
+    if len(books) > 1:
+        b = InlineKeyboardBuilder()
+        for x in books:
+            b.button(text=f'🔖 {x["title"][:30]}', callback_data=f'bm_pick_{x["id"]}')
+        b.adjust(1)
+        await state.set_state(BookmarkState.choosing_book)
+        await message.answer('📷 Для какой книги закладка?', reply_markup=b.as_markup())
+        return
+    await _save_bookmark(message, books[0]['id'])
 
 
 @dp.message(Command('feed'))
@@ -1436,7 +1460,7 @@ async def main():
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Годовой отчёт, фото-закладки, лента друзей.')
+    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Фото-закладки авто, годовой отчёт, лента друзей.')
     await asyncio.Event().wait()
 
 
