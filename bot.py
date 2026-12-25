@@ -24,6 +24,7 @@ BOT_TOKEN = os.environ.get('BOT_TOKEN')
 SERVICE_URL = os.environ.get('RENDER_EXTERNAL_URL', 'https://book-bot-wqfa.onrender.com')
 MOSCOW_OFFSET = 3
 PAGE_SIZE = 5
+SEP = '─' * 24
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
@@ -48,6 +49,9 @@ COMMANDS = [
     ('help', 'Список команд (закрепить)'),
     ('reset', 'Настроить заново'),
 ]
+
+STATUS_ICON = {'want_to_read': '📌', 'reading': '📖', 'finished': '✅'}
+STATUS_LABEL = {'want_to_read': 'хочу прочитать', 'reading': 'читаю', 'finished': 'прочитано'}
 
 DAY_NAMES = {'mon': 'Пн', 'tue': 'Вт', 'wed': 'Ср', 'thu': 'Чт', 'fri': 'Пт', 'sat': 'Сб', 'sun': 'Вс', 'everyday': 'Каждый день'}
 GENRES = {
@@ -104,6 +108,33 @@ class ProgressState(StatesGroup):
 
 def msk_today():
     return (datetime.now(timezone.utc) + timedelta(hours=MOSCOW_OFFSET)).date()
+
+
+def progress_bar(cur, total, width=10):
+    if not total or total <= 0:
+        return ''
+    cur = max(0, min(cur or 0, total))
+    pct = int(cur * 100 / total)
+    filled = int(round(width * pct / 100))
+    return '█' * filled + '░' * (width - filled) + f' {pct}%'
+
+
+def book_card(b):
+    d = dict(b)
+    g = GENRES.get(d.get('genre') or '', {}).get('label', '')
+    cur = d.get('current_page') or 0
+    tot = d.get('total_pages') or 0
+    lines = [f"📖 «{d['title']}»", f"✍️ {d['author']}"]
+    if g:
+        lines.append(f'🎭 {g}')
+    if tot:
+        lines.append(f'📄 {cur}/{tot} стр.')
+        lines.append(progress_bar(cur, tot))
+        lines.append(f'⏳ Осталось: {max(0, tot - cur)} стр.')
+    else:
+        lines.append(f'📄 стр. {cur}')
+    lines.append(f"{STATUS_ICON.get(d.get('status'), '')} {STATUS_LABEL.get(d.get('status'), d.get('status'))}")
+    return '\n'.join(lines)
 
 
 def get_user(uid):
@@ -257,21 +288,23 @@ def stats_text(uid):
     books = get_user_books(uid)
     finished = [b for b in books if b['status'] == 'finished']
     reading = [b for b in books if b['status'] == 'reading']
+    want = [b for b in books if b['status'] == 'want_to_read']
     pages = sum(b['current_page'] for b in books)
     goal = u['goal_books'] or 12
-    pct = int(len(finished) / goal * 100) if goal else 0
     streak, best = get_streak(uid)
     conn = get_connection(); cur = conn.cursor()
     cur.execute('SELECT COUNT(*) AS c FROM achievements WHERE user_id = ?', (uid,))
     ach = cur.fetchone()['c']; conn.close()
-    lines = [f"📊 {u['first_name']}:",
-             f"📚 Прочитано книг: {len(finished)} из {goal} ({pct}%)",
-             f"📄 Прочитано страниц: {pages}",
-             f"🔥 Серия: {streak} дн. подряд (рекорд: {best})",
-             f"📖 В процессе: {len(reading)}",
-             f"🏅 Ачивок: {ach}"]
+    lines = [f"📊 {u['first_name']}", SEP,
+             f'🎯 Цель года: {len(finished)}/{goal} книг',
+             progress_bar(len(finished), goal, 12),
+             f'📄 Прочитано страниц: {pages}',
+             f'🔥 Серия: {streak} дн. подряд (рекорд {best})',
+             f'📖 Читаю: {len(reading)}   📌 В плане: {len(want)}',
+             f'🏅 Ачивок: {ach}']
     if reading:
-        lines.append('Сейчас читает: ' + ', '.join(b['title'] for b in reading[:3]))
+        lines.append(SEP)
+        lines.append(book_card(reading[0]))
     return '\n'.join(lines)
 
 
@@ -281,15 +314,26 @@ def format_days(d):
 
 
 def build_plan_text(user, books):
-    lines = ['📋 Твой план на 2027 год:', '', f"🎯 Цель: {user['goal_books']} книг",
-             f"⏰ Напоминания: {format_days(user['reminder_days'])} в {user['reminder_time']} (по Москве)", '', '📚 Книги в плане:']
+    finished = [b for b in books if b['status'] == 'finished']
+    goal = user['goal_books'] or 12
+    lines = ['📋 План на 2027', SEP,
+             f'🎯 {len(finished)}/{goal} книг',
+             progress_bar(len(finished), goal, 12),
+             f"⏰ {format_days(user['reminder_days'])} в {user['reminder_time']} МСК",
+             SEP]
     if not books:
         lines.append('Пока пусто. Добавь: /add Название')
     else:
-        sm = {'want_to_read': '📌 хочу прочитать', 'reading': '📖 читаю', 'finished': '✅ прочитано'}
+        show_bars = len(books) <= 20
         for i, b in enumerate(books, 1):
-            pg = f" ({b['current_page']}/{b['total_pages']} стр.)" if b['total_pages'] else ''
-            lines.append(f"{i}. {b['title']} — {b['author']}{pg} [{sm.get(b['status'], b['status'])}]")
+            d = dict(b)
+            icon = STATUS_ICON.get(d.get('status'), '')
+            pg = f" {d['current_page']}/{d['total_pages']}" if d.get('total_pages') else ''
+            lines.append(f"{icon} {i}. {d['title']} — {d['author']}{pg}")
+            if show_bars:
+                bar = progress_bar(d.get('current_page'), d.get('total_pages'), 8)
+                if bar:
+                    lines.append('    ' + bar)
     return '\n'.join(lines)
 
 
@@ -309,13 +353,13 @@ def get_filtered(items, code):
 def plan_page_text(filtered, page, total, goal, label):
     tp = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
     chunk = filtered[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
-    lines = [f'📚 Твой список на год: {total} книг (цель {goal}).', f'Жанр: {label} · страница {page + 1}/{tp}', '']
+    lines = [f'📚 Список на год: {total} книг (цель {goal}).', f'🎭 {label} · стр. {page + 1}/{tp}', SEP]
     if not chunk:
         lines.append('В этом жанре пусто — выбери другой.')
     for i, b in enumerate(chunk, start=page * PAGE_SIZE):
         gl = GENRES.get(b.get('genre', ''), {}).get('label', '')
         lines.append(f"{i + 1}. {b['title']} — {b['author']}, {b['pages'] or '?'} стр. {gl}")
-    lines += ['', 'Жми ❌ — уберу и предложу другую (с учётом твоих оценок).']
+    lines += [SEP, 'Жми ❌ — уберу и предложу другую (с учётом оценок).']
     return '\n'.join(lines)
 
 
@@ -379,10 +423,10 @@ def get_rating_keyboard(bid):
 
 def nudge_view(u):
     en = u['nudge_enabled']; days = u['nudge_days'] or 2
-    text = (f"🔔 Напоминание «вернись к книге»\n"
+    text = (f"🔔 «Вернись к книге»\n{SEP}\n"
             f"Сейчас: {'включено ✅' if en else 'выключено 🔕'}\n"
-            f"Порог: {days} дн. без отметок чтения.\n\n"
-            f"Если ты не отмечаешь прогресс {days}+ дн., вечером (18–22 МСК) пришлю мягкое напоминание с текущей книгой и остатком страниц. В такие дни обычное напоминание не дублируется.")
+            f"Порог: {days} дн. без отметок.\n\n"
+            f"Если не отмечаешь прогресс {days}+ дн., вечером (18–22 МСК) пришлю напоминание с текущей книгой и остатком страниц. Обычное напоминание в такие дни не дублируется.")
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text=('🔕 Выключить' if en else '🔔 Включить'), callback_data='nudge_toggle'))
     b.row(*[InlineKeyboardButton(text=(f'✅ {n} дн.' if n == days else f'{n} дн.'), callback_data=f'nudge_days_{n}') for n in (2, 3, 5, 7)])
@@ -522,11 +566,11 @@ async def cmd_start(message: Message, state: FSMContext):
 
 @dp.message(Command('help'))
 async def cmd_help(message: Message):
-    lines = ['📖 Команды бота:', '']
+    lines = ['📖 Команды бота:', SEP]
     for c, d in COMMANDS:
         lines.append(f'/{c} — {d}')
-    lines.append('')
-    lines.append('Подсказка: нажми «Меню» или введи / — список команд появится сам.')
+    lines.append(SEP)
+    lines.append('Подсказка: нажми «Меню» или введи / — список появится сам.')
     msg = await message.answer('\n'.join(lines))
     if message.chat.type == 'private':
         try:
@@ -546,8 +590,6 @@ async def cmd_plan(message: Message):
 async def cmd_stats(message: Message):
     txt = stats_text(message.from_user.id)
     if not txt: await message.answer('Напиши /start.'); return
-    books = get_user_books(message.from_user.id)
-    txt += f"\n📌 В плане: {len([b for b in books if b['status'] == 'want_to_read'])}"
     await message.answer(txt)
 
 
@@ -556,14 +598,14 @@ async def cmd_streak(message: Message):
     uid = message.from_user.id
     if not get_user(uid): await message.answer('Напиши /start.'); return
     streak, best = get_streak(uid)
-    nxt = next((n for n in (3, 7, 30) if n > max(streak, best)), None)
-    lines = [f'🔥 Серия чтения: {streak} дн. подряд', f'🏆 Рекорд: {best} дн.']
+    m = max(streak, best)
+    nxt = next((n for n in (3, 7, 30) if n > m), None)
+    fires = '🔥' * min(streak, 10) if streak > 0 else '🌱'
+    lines = [f'{fires} Серия: {streak} дн. подряд', SEP, f'🏆 Рекорд: {best} дн.']
     if nxt:
-        lines.append(f'🎯 Ближайшая ачивка: {nxt} дн. подряд')
-    if streak > 0:
-        lines.append('Продли сегодня: /progress')
-    else:
-        lines.append('Начни сегодня: /choose → /progress')
+        lines.append(f'🎯 До ачивки «{nxt} дн.»:')
+        lines.append(progress_bar(m, nxt, 10))
+    lines.append('Продли сегодня: /progress' if streak > 0 else 'Начни сегодня: /choose → /progress')
     await message.answer('\n'.join(lines))
 
 
@@ -607,10 +649,13 @@ async def cmd_export(message: Message):
     u = get_user(uid)
     if not u: await message.answer('Сначала /start.'); return
     books = get_user_books(uid)
-    sm = {'want_to_read': 'хочу прочитать', 'reading': 'читаю', 'finished': 'прочитано'}
     lines = ['МОЙ ПЛАН ЧТЕНИЯ НА 2027', '=' * 30, '', stats_text(uid), '', 'СПИСОК КНИГ:']
     for i, b in enumerate(books, 1):
-        lines.append(f"{i}. {b['title']} — {b['author']} [{sm.get(b['status'], b['status'])}] {b['current_page']}/{b['total_pages'] or '?'} стр.")
+        d = dict(b)
+        bar = progress_bar(d.get('current_page'), d.get('total_pages'), 10)
+        lines.append(f"{i}. {d['title']} — {d['author']} [{STATUS_LABEL.get(d.get('status'), d.get('status'))}] {d.get('current_page') or 0}/{d.get('total_pages') or '?'} стр.")
+        if bar:
+            lines.append('   ' + bar)
     conn = get_connection(); cur = conn.cursor()
     cur.execute('SELECT code FROM achievements WHERE user_id = ? ORDER BY id', (uid,))
     achs = cur.fetchall(); conn.close()
@@ -693,7 +738,7 @@ async def cmd_progress(message: Message, state: FSMContext):
         await message.answer('Сейчас ты ничего не читаешь. Выбери книгу: /choose'); return
     if len(books) == 1:
         await state.update_data(prog_id=books[0]['id'])
-        await message.answer(f"📖 Читаешь: {books[0]['title']}\nСколько страниц прочитал сегодня? (например: 20)")
+        await message.answer(book_card(books[0]) + '\n\nСколько страниц прочитал сегодня? (например: 20)')
         await state.set_state(ProgressState.waiting_pages)
     else:
         b = InlineKeyboardBuilder()
@@ -709,10 +754,10 @@ async def prog_pick(callback: CallbackQuery, state: FSMContext):
     bid = int(callback.data.split('_')[1])
     await state.update_data(prog_id=bid)
     conn = get_connection(); cur = conn.cursor()
-    cur.execute('SELECT title FROM user_books WHERE id = ?', (bid,))
-    title = cur.fetchone()['title']; conn.close()
+    cur.execute('SELECT * FROM user_books WHERE id = ?', (bid,))
+    bk = cur.fetchone(); conn.close()
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer(f"📖 {title}\nСколько страниц прочитал сегодня?")
+    await callback.message.answer(book_card(bk) + '\n\nСколько страниц прочитал сегодня?')
     await callback.answer()
 
 
@@ -728,7 +773,7 @@ async def prog_save(message: Message, state: FSMContext):
     bid = data.get('prog_id')
     if not bid: await state.clear(); return
     conn = get_connection(); cur = conn.cursor()
-    cur.execute('SELECT current_page, total_pages, title FROM user_books WHERE id = ?', (bid,))
+    cur.execute('SELECT current_page, total_pages, title, author, genre, status FROM user_books WHERE id = ?', (bid,))
     row = cur.fetchone()
     if not row: conn.close(); await state.clear(); return
     new_page = row['current_page'] + pages
@@ -743,10 +788,16 @@ async def prog_save(message: Message, state: FSMContext):
     log_reading(uid, pages)
     new_achs = check_achievements(uid)
     streak, _ = get_streak(uid)
+    bar = progress_bar(new_page, total)
     if status == 'finished':
-        await message.answer(f"🎉 Поздравляю! Книга «{row['title']}» прочитана!\n+{pages} стр. (всего {new_page}/{total})\n🔥 Серия: {streak} дн.")
+        head = f"🎉 Книга прочитана!\n«{row['title']}» — {row['author']}"
     else:
-        await message.answer(f"📈 Прогресс обновлён: +{pages} стр. → {new_page}/{total or '?'}\n🔥 Серия: {streak} дн. подряд")
+        head = f'📈 +{pages} стр. → {new_page}/{total or "?"}'
+    lines = [head, SEP]
+    if bar:
+        lines.append(bar)
+    lines.append(f'🔥 Серия: {streak} дн. подряд')
+    await message.answer('\n'.join(lines))
     for code in new_achs:
         t, d = ACHIEVEMENTS.get(code, ('🏅 Ачивка!', ''))
         await message.answer(f'{t}\n{d}')
@@ -793,11 +844,11 @@ async def cmd_choose(message: Message):
 async def cmd_reading(message: Message):
     books = [b for b in get_user_books(message.from_user.id) if b['status'] == 'reading']
     if not books: await message.answer('Ничего не читаешь. Выбери: /choose'); return
-    lines = ['📖 Сейчас читаешь:']
+    parts = ['📖 Сейчас читаешь:', SEP]
     for b in books:
-        p = f" — стр. {b['current_page']} из {b['total_pages']}" if b['total_pages'] else ''
-        lines.append(f"• {b['title']} — {b['author']}{p}")
-    await message.answer('\n'.join(lines))
+        parts.append(book_card(b))
+        parts.append(SEP)
+    await message.answer('\n'.join(parts))
 
 
 @dp.message(Command('rate'))
@@ -818,7 +869,7 @@ async def rate_pick(callback: CallbackQuery, state: FSMContext):
     if not bk: await callback.answer('Не найдено'); return
     await state.update_data(rate_id=bid, rate_title=bk['title'], rate_author=bk['author'], rate_genre=bk['genre'])
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer(f'Оцени: {bk["title"]} — {bk["author"]}', reply_markup=get_rating_keyboard(bid))
+    await callback.message.answer(book_card(bk) + '\n\nОцени:', reply_markup=get_rating_keyboard(bid))
     await callback.answer()
 
 
@@ -832,7 +883,7 @@ async def rating_set(callback: CallbackQuery, state: FSMContext):
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text='⏭ Без комментария', callback_data='no_comment'))
     await state.set_state(RatingState.waiting_comment)
-    await callback.message.answer(f'Сохранил оценку {rating}/5. Пара слов, почему? (или жми «Без комментария»)', reply_markup=b.as_markup())
+    await callback.message.answer(f'⭐ Сохранил оценку {rating}/5. Пара слов, почему? (или «Без комментария»)', reply_markup=b.as_markup())
     await callback.answer('Оценка сохранена ✅')
 
 
@@ -840,7 +891,7 @@ async def rating_set(callback: CallbackQuery, state: FSMContext):
 async def no_comment(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer('Готово! Учту вкус в будущих подборках. /suggest — посмотреть новое под твой вкус.')
+    await callback.message.answer('Готово! Учту вкус в подборках. /suggest — новое под твой вкус.')
     await callback.answer()
 
 
@@ -919,9 +970,11 @@ async def read_book(callback: CallbackQuery):
     bk = cur.fetchone()
     if not bk: conn.close(); await callback.answer('Не найдено'); return
     cur.execute("UPDATE user_books SET status = 'reading' WHERE id = ?", (bid,))
-    conn.commit(); conn.close()
+    conn.commit()
+    cur.execute('SELECT * FROM user_books WHERE id = ?', (bid,))
+    bk2 = cur.fetchone(); conn.close()
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer(f"📖 Читаем: {bk['title']} — {bk['author']}.\n/reading, /choose, /rate, /progress — когда закончишь.")
+    await callback.message.answer(book_card(bk2) + '\n\n/progress — отметить страницы, /rate — оценить.')
     await callback.answer('Читаю ✅')
 
 
@@ -1159,13 +1212,10 @@ async def send_nudges():
                 if not books:
                     continue
                 b = books[0]
-                remaining = (b['total_pages'] - b['current_page']) if b['total_pages'] else None
-                rem_txt = f'Осталось: {remaining} стр.' if remaining is not None else 'Остаток посчитаем вместе 🙂'
                 _, best = get_streak(u['id'])
                 absent = 'давно не было отметок' if gap == 999 else f'тебя не было {gap} дн.'
-                msg = (f"📖 Привет, {u['first_name']}! Книга скучает.\n"
-                       f"«{b['title']}» — {b['author']}\n"
-                       f"Прочитано: {b['current_page']}/{b['total_pages'] or '?'} стр. {rem_txt}\n"
+                msg = (f"📖 Привет, {u['first_name']}! Книга скучает.\n{SEP}\n"
+                       f"{book_card(b)}\n{SEP}\n"
                        f"После последней отметки {absent}. Даже 10 страниц сегодня вернут ритм.\n"
                        f"🏆 Рекорд серии: {best} дн. Побьём?\n"
                        f"Отметить: /progress")
@@ -1207,7 +1257,7 @@ async def main():
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Меню команд, /help-закреп, стрики, nudge.')
+    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Оформление: бары и карточки.')
     await asyncio.Event().wait()
 
 
