@@ -3,6 +3,7 @@ import asyncio
 import logging
 import calendar
 import random
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
@@ -36,14 +37,18 @@ COMMANDS = [
     ('choose', 'Выбрать, что читать'),
     ('reading', 'Что читаю сейчас'),
     ('progress', 'Отметить прочитанные страницы'),
+    ('bookmark', 'Сохранить фото страницы-закладки'),
+    ('where', 'Где я остановился (фото)'),
     ('stats', 'Статистика чтения'),
     ('streak', 'Серия дней подряд'),
+    ('year', 'Годовой отчёт'),
     ('nudge', 'Напоминание «вернись к книге»'),
     ('rate', 'Оценить книгу'),
     ('suggest', 'Подобрать новое по вкусу'),
     ('add', 'Добавить книгу по названию'),
     ('export', 'Файл со списком и прогрессом'),
     ('friends', 'Друзья и их прогресс'),
+    ('feed', 'Лента друзей: что читают/прочитали'),
     ('addfriend', 'Добавить друга'),
     ('myid', 'Мой id и username'),
     ('help', 'Список команд (закрепить)'),
@@ -82,7 +87,7 @@ ACHIEVEMENTS = {
     'goal_done': ('🏆 Цель года!', 'Ты выполнил план на 2027 год. Невероятно!'),
     'first_friend': ('🤝 Первый друг!', 'Теперь читать веселее вместе.'),
     'streak_3': ('🔥 3 дня подряд!', 'Три дня чтения подряд. Привычка зарождается.'),
-    'streak_7': ('🔥🔥 7 дней подряд!', 'Неделя чтения без пропусков. Мощно!'),
+    'streak_7': ('🔥 7 дней подряд!', 'Неделя чтения без пропусков. Мощно!'),
     'streak_30': ('🔥🔥 30 дней подряд!', 'Месяц чтения каждый день. Легенда!'),
 }
 
@@ -106,8 +111,17 @@ class ProgressState(StatesGroup):
     waiting_pages = State()
 
 
+class BookmarkState(StatesGroup):
+    choosing_book = State()
+    waiting_photo = State()
+
+
+def msk_now():
+    return datetime.now(timezone.utc) + timedelta(hours=MOSCOW_OFFSET)
+
+
 def msk_today():
-    return (datetime.now(timezone.utc) + timedelta(hours=MOSCOW_OFFSET)).date()
+    return msk_now().date()
 
 
 def progress_bar(cur, total, width=10):
@@ -133,6 +147,8 @@ def book_card(b):
         lines.append(f'⏳ Осталось: {max(0, tot - cur)} стр.')
     else:
         lines.append(f'📄 стр. {cur}')
+    if d.get('bookmark_file_id'):
+        lines.append(f"🔖 Закладка: стр. {d.get('bookmark_page') or '?'} (/where)")
     lines.append(f"{STATUS_ICON.get(d.get('status'), '')} {STATUS_LABEL.get(d.get('status'), d.get('status'))}")
     return '\n'.join(lines)
 
@@ -305,6 +321,41 @@ def stats_text(uid):
     if reading:
         lines.append(SEP)
         lines.append(book_card(reading[0]))
+    return '\n'.join(lines)
+
+
+def year_report(uid):
+    u = get_user(uid)
+    if not u: return None
+    year = msk_today().year
+    books = get_user_books(uid)
+    fin = [b for b in books if b['status'] == 'finished']
+    fin_year = [b for b in fin if str(b['finished_at'] or b['added_at'] or '')[:4] == str(year)]
+    pages = sum(b['current_page'] for b in books)
+    streak, best = get_streak(uid)
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT AVG(rating) AS a FROM feedback WHERE user_id = ? AND rating > 0', (uid,))
+    avg = cur.fetchone()['a']
+    cur.execute('SELECT code FROM achievements WHERE user_id = ? ORDER BY id', (uid,))
+    achs = [r['code'] for r in cur.fetchall()]
+    conn.close()
+    goal = u['goal_books'] or 12
+    gc = Counter(GENRES.get(b['genre'], {}).get('label', '') for b in fin_year if b['genre'])
+    ac = Counter(b['author'] for b in fin_year)
+    top_g = ', '.join(f'{k} ({v})' for k, v in gc.most_common(3)) or '—'
+    top_a = ', '.join(f'{k} ({v})' for k, v in ac.most_common(3)) or '—'
+    lines = [f'🏁 Итоги {year} года', SEP,
+             f'📚 Прочитано книг: {len(fin_year)}/{goal}',
+             progress_bar(len(fin_year), goal, 12),
+             f'📄 Прочитано страниц: {pages}',
+             f'🔥 Рекорд серии: {best} дн.',
+             (f'⭐ Средняя оценка: {float(avg):.1f}/5' if avg else '⭐ Оценок пока нет'),
+             f'🏅 Ачивок: {len(achs)}',
+             SEP,
+             f'🎭 Любимые жанры: {top_g}',
+             f'✍️ Любимые авторы: {top_a}',
+             SEP,
+             '🏅 Ачивки: ' + (', '.join(ACHIEVEMENTS.get(c, ('?', ''))[0] for c in achs) if achs else 'пока нет')]
     return '\n'.join(lines)
 
 
@@ -549,9 +600,10 @@ async def ask_genres(message, state):
 
 
 HELP = ('\n\nКоманды:\n/choose — что читать\n/reading — читаю сейчас\n/progress — отметить страницы\n'
-        '/stats — статистика\n/streak — серия дней\n/nudge — «вернись к книге»\n/rate — оценить книгу\n'
-        '/suggest — подобрать новое\n/add Название — добавить\n/plan — план\n/export — файл со списком\n'
-        '/friends — друзья\n/addfriend @ник — добавить друга\n/myid — мой id\n/help — список команд\n/reset — заново')
+        '/bookmark — фото-закладка\n/where — где остановился\n/stats — статистика\n/streak — серия дней\n'
+        '/year — годовой отчёт\n/nudge — «вернись к книге»\n/rate — оценить книгу\n/suggest — подобрать новое\n'
+        '/add Название — добавить\n/plan — план\n/export — файл со списком\n/friends — друзья\n/feed — лента друзей\n'
+        '/addfriend @ник — добавить друга\n/myid — мой id\n/help — список команд\n/reset — заново')
 
 
 @dp.message(Command('start'))
@@ -591,6 +643,16 @@ async def cmd_stats(message: Message):
     txt = stats_text(message.from_user.id)
     if not txt: await message.answer('Напиши /start.'); return
     await message.answer(txt)
+
+
+@dp.message(Command('year'))
+async def cmd_year(message: Message):
+    uid = message.from_user.id
+    txt = year_report(uid)
+    if not txt: await message.answer('Напиши /start.'); return
+    await message.answer(txt)
+    doc = BufferedInputFile(txt.encode('utf-8'), filename=f'year_report_{msk_today().year}.txt')
+    await message.answer_document(doc, caption='🏁 Годовой отчёт файлом — сохрани или поделись!')
 
 
 @dp.message(Command('streak'))
@@ -641,6 +703,100 @@ async def nudge_days(callback: CallbackQuery):
     text, kb = nudge_view(get_user(uid))
     await callback.message.edit_text(text, reply_markup=kb)
     await callback.answer(f'Порог: {n} дн. ✅')
+
+
+@dp.message(Command('bookmark'))
+async def cmd_bookmark(message: Message, state: FSMContext):
+    uid = message.from_user.id
+    books = [b for b in get_user_books(uid) if b['status'] == 'reading']
+    if not books:
+        await message.answer('Сначала выбери книгу: /choose'); return
+    if len(books) == 1:
+        await state.update_data(bm_id=books[0]['id'])
+        await state.set_state(BookmarkState.waiting_photo)
+        await message.answer(f"🔖 Пришли фото страницы, где остановился в «{books[0]['title']}».\nПодпись к фото = номер страницы (необязательно).")
+    else:
+        b = InlineKeyboardBuilder()
+        for x in books:
+            b.button(text=f'🔖 {x["title"][:30]}', callback_data=f'bm_pick_{x["id"]}')
+        b.adjust(1)
+        await state.set_state(BookmarkState.choosing_book)
+        await message.answer('Для какой книги закладка?', reply_markup=b.as_markup())
+
+
+@dp.callback_query(BookmarkState.choosing_book, F.data.startswith('bm_pick_'))
+async def bm_pick(callback: CallbackQuery, state: FSMContext):
+    bid = int(callback.data.split('_')[2])
+    await state.update_data(bm_id=bid)
+    await state.set_state(BookmarkState.waiting_photo)
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer('🔖 Пришли фото страницы, где остановился. Подпись = номер страницы (необязательно).')
+    await callback.answer()
+
+
+@dp.message(BookmarkState.waiting_photo, F.photo)
+async def bm_save(message: Message, state: FSMContext):
+    data = await state.get_data()
+    bid = data.get('bm_id')
+    if not bid: await state.clear(); return
+    fid = message.photo[-1].file_id
+    caption = message.caption or ''
+    page = 0
+    try:
+        page = int(caption.strip())
+    except ValueError:
+        page = 0
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('UPDATE user_books SET bookmark_file_id = ?, bookmark_page = ?, bookmark_note = ? WHERE id = ? AND user_id = ?',
+                (fid, page, caption, bid, message.from_user.id))
+    cur.execute('SELECT * FROM user_books WHERE id = ?', (bid,))
+    bk = cur.fetchone(); conn.commit(); conn.close()
+    await state.clear()
+    await message.answer('🔖 Закладка сохранена!\n' + book_card(bk) + '\n\nВернуться: /where')
+
+
+@dp.message(BookmarkState.waiting_photo)
+async def bm_notphoto(message: Message):
+    await message.answer('Пришли именно фото страницы 📷 (или /choose чтобы сменить книгу).')
+
+
+@dp.message(Command('where'))
+async def cmd_where(message: Message):
+    uid = message.from_user.id
+    books = [b for b in get_user_books(uid) if b['status'] == 'reading' and b['bookmark_file_id']]
+    if not books:
+        await message.answer('Закладок пока нет. Сохрани: /bookmark'); return
+    for b in books:
+        cap = f"🔖 «{b['title']}» — {b['author']}\nСтраница: {b['bookmark_page'] or '?'}"
+        if b['bookmark_note'] and not str(b['bookmark_note']).isdigit():
+            cap += f"\n{b['bookmark_note']}"
+        await message.answer_photo(photo=b['bookmark_file_id'], caption=cap)
+
+
+@dp.message(Command('feed'))
+async def cmd_feed(message: Message):
+    uid = message.from_user.id
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT f.friend_id, u.first_name FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?', (uid,))
+    rows = cur.fetchall(); conn.close()
+    if not rows:
+        await message.answer('Пока нет друзей. Добавь: /addfriend @username (или id из /myid).'); return
+    parts = ['👥 Лента друзей', SEP]
+    for r in rows:
+        fb = get_user_books(r['friend_id'])
+        reading = [b for b in fb if b['status'] == 'reading']
+        finished = sorted([b for b in fb if b['status'] == 'finished'], key=lambda x: str(x['finished_at'] or ''), reverse=True)
+        parts.append(f"👤 {r['first_name']}")
+        if reading:
+            b = reading[0]
+            parts.append(f"📖 читает: «{b['title']}» " + progress_bar(b['current_page'], b['total_pages'], 8))
+        if finished:
+            b = finished[0]
+            parts.append(f"✅ прочитал: «{b['title']}» ({str(b['finished_at'] or '')[:10]})")
+        if not reading and not finished:
+            parts.append('пока тишина 🌱')
+        parts.append(SEP)
+    await message.answer('\n'.join(parts))
 
 
 @dp.message(Command('export'))
@@ -699,7 +855,7 @@ async def cmd_addfriend(message: Message):
         conn.close(); await message.answer('Уже в друзьях.'); return
     cur.execute('INSERT INTO friends (user_id, friend_id) VALUES (?, ?)', (uid, fid))
     conn.commit(); conn.close()
-    await message.answer(f"🤝 Добавил: {friend['first_name']}. Смотри /friends")
+    await message.answer(f"🤝 Добавил: {friend['first_name']}. Смотри /friends и /feed")
     if grant_achievement(uid, 'first_friend'):
         t, d = ACHIEVEMENTS['first_friend']
         await message.answer(f'{t}\n{d}')
@@ -718,7 +874,7 @@ async def cmd_friends(message: Message):
         label = f"👤 {r['first_name']}" + (f" (@{r['username']})" if r['username'] else '')
         b.button(text=label[:40], callback_data=f'friend_{r["friend_id"]}')
     b.adjust(1)
-    await message.answer('🤝 Друзья (нажми, чтобы увидеть прогресс):', reply_markup=b.as_markup())
+    await message.answer('🤝 Друзья (нажми — прогресс; /feed — лента):', reply_markup=b.as_markup())
 
 
 @dp.callback_query(F.data.startswith('friend_'))
@@ -773,15 +929,17 @@ async def prog_save(message: Message, state: FSMContext):
     bid = data.get('prog_id')
     if not bid: await state.clear(); return
     conn = get_connection(); cur = conn.cursor()
-    cur.execute('SELECT current_page, total_pages, title, author, genre, status FROM user_books WHERE id = ?', (bid,))
+    cur.execute('SELECT current_page, total_pages, title, author, genre, status, finished_at FROM user_books WHERE id = ?', (bid,))
     row = cur.fetchone()
     if not row: conn.close(); await state.clear(); return
     new_page = row['current_page'] + pages
     total = row['total_pages']
     status = 'reading'
+    finished_at = row['finished_at'] or ''
     if total > 0 and new_page >= total:
         new_page = total; status = 'finished'
-    cur.execute('UPDATE user_books SET current_page = ?, status = ? WHERE id = ?', (new_page, status, bid))
+        finished_at = msk_now().strftime('%Y-%m-%d %H:%M:%S')
+    cur.execute('UPDATE user_books SET current_page = ?, status = ?, finished_at = ? WHERE id = ?', (new_page, status, finished_at, bid))
     conn.commit(); conn.close()
     await state.clear()
     uid = message.from_user.id
@@ -974,7 +1132,7 @@ async def read_book(callback: CallbackQuery):
     cur.execute('SELECT * FROM user_books WHERE id = ?', (bid,))
     bk2 = cur.fetchone(); conn.close()
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer(book_card(bk2) + '\n\n/progress — отметить страницы, /rate — оценить.')
+    await callback.message.answer(book_card(bk2) + '\n\n/progress — страницы, /bookmark — фото-закладка, /rate — оценка.')
     await callback.answer('Читаю ✅')
 
 
@@ -1173,7 +1331,7 @@ async def process_reminder(message: Message, state: FSMContext):
 
 async def send_daily_reminders():
     while True:
-        now = datetime.now(timezone.utc) + timedelta(hours=MOSCOW_OFFSET)
+        now = msk_now()
         ts, ds, date = now.strftime('%H:%M'), calendar.day_abbr[now.weekday()].lower(), now.strftime('%Y-%m-%d')
         conn = get_connection(); cur = conn.cursor()
         cur.execute('SELECT * FROM users WHERE reminder_time = ?', (ts,))
@@ -1197,7 +1355,7 @@ async def send_daily_reminders():
 
 async def send_nudges():
     while True:
-        now = datetime.now(timezone.utc) + timedelta(hours=MOSCOW_OFFSET)
+        now = msk_now()
         if 18 <= now.hour <= 22:
             today = now.strftime('%Y-%m-%d')
             conn = get_connection(); cur = conn.cursor()
@@ -1227,6 +1385,27 @@ async def send_nudges():
         await asyncio.sleep(1800)
 
 
+async def send_year_reports():
+    while True:
+        now = msk_now()
+        if now.month == 12 and now.day == 31 and now.hour == 20:
+            y = str(now.year)
+            conn = get_connection(); cur = conn.cursor()
+            cur.execute('SELECT * FROM users')
+            for u in cur.fetchall():
+                if (u['last_year_report'] or '') == y:
+                    continue
+                txt = year_report(u['id'])
+                if not txt:
+                    continue
+                try:
+                    await bot.send_message(u['id'], txt)
+                    cur.execute('UPDATE users SET last_year_report = ? WHERE id = ?', (y, u['id'])); conn.commit()
+                except Exception as e: logging.error(e)
+            conn.close()
+        await asyncio.sleep(3600)
+
+
 async def keep_alive():
     await asyncio.sleep(60)
     while True:
@@ -1253,11 +1432,11 @@ async def main():
     except Exception as e:
         logging.warning(f'set_my_commands: {e}')
     asyncio.create_task(send_daily_reminders()); asyncio.create_task(send_nudges())
-    asyncio.create_task(keep_alive()); asyncio.create_task(run_polling())
+    asyncio.create_task(send_year_reports()); asyncio.create_task(keep_alive()); asyncio.create_task(run_polling())
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Оформление: бары и карточки.')
+    print(f'✅ Бот запущен. Каталог: {len(CATALOG)} + интернет. Годовой отчёт, фото-закладки, лента друзей.')
     await asyncio.Event().wait()
 
 
