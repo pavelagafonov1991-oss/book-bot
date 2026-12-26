@@ -135,6 +135,8 @@ SUPPLEMENT = [
     {'title': 'Новая Земля', 'author': 'Экхарт Толле', 'pages': 320, 'genre': 'religion'},
     {'title': 'Разговоры с Богом', 'author': 'Нил Доналд Уолш', 'pages': 300, 'genre': 'religion'},
     {'title': 'Дзен и искусство ухода за мотоциклом', 'author': 'Роберт Пирсиг', 'pages': 400, 'genre': 'religion'},
+    {'title': 'Доставляя счастье', 'author': 'Тони Шей', 'pages': 368, 'genre': 'business'},
+    {'title': 'Фиолетовая корова', 'author': 'Сет Годин', 'pages': 224, 'genre': 'business'},
 ]
 SOURCES = CATALOG + SUPPLEMENT
 
@@ -2301,7 +2303,7 @@ async def main():
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. Keep-alive 4 мин, правка страниц ✏️.')
+    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. Keep-alive 4 мин, правка страниц ✏️, +Тони Шей/Сет Годин.')
     await asyncio.Event().wait()
 
 
