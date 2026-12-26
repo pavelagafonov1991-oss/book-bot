@@ -190,6 +190,10 @@ class AddState(StatesGroup):
     waiting_title = State()
 
 
+class PagesState(StatesGroup):
+    waiting = State()
+
+
 def msk_now():
     return datetime.now(timezone.utc) + timedelta(hours=MOSCOW_OFFSET)
 
@@ -760,11 +764,12 @@ def edit_view(uid):
         d = dict(b)
         lines.append(f"{STATUS_ICON.get(d['status'], '')} {i + 1}. {d['title']} — {d['author']}")
     lines.append(SEP)
-    lines.append('❌ удалить · 🔄 заменить на другую')
+    lines.append('❌ удалить · 🔄 заменить · ✏️ страницы')
     b = InlineKeyboardBuilder()
     for bk in chunk:
-        b.row(InlineKeyboardButton(text=f'❌ {bk["title"][:24]}', callback_data=f'edit_del_{bk["id"]}'),
-              InlineKeyboardButton(text='🔄', callback_data=f'edit_rep_{bk["id"]}'))
+        b.row(InlineKeyboardButton(text=f'❌ {bk["title"][:22]}', callback_data=f'edit_del_{bk["id"]}'),
+              InlineKeyboardButton(text='🔄', callback_data=f'edit_rep_{bk["id"]}'),
+              InlineKeyboardButton(text='✏️', callback_data=f'edit_pg_{bk["id"]}'))
     if tp > 1:
         b.row(InlineKeyboardButton(text='⬅️', callback_data='edit_prev'),
               InlineKeyboardButton(text=f'{page + 1}/{tp}', callback_data='edit_noop'),
@@ -1161,6 +1166,16 @@ async def edit_rep(callback: CallbackQuery):
     text, kb = edit_view(uid)
     await callback.message.edit_text(text, reply_markup=kb)
     await callback.answer(f'Заменил на: {nb["title"][:30]}')
+
+
+@dp.callback_query(F.data.startswith('edit_pg_'))
+async def edit_pg(callback: CallbackQuery, state: FSMContext):
+    bid = int(callback.data.split('_')[2])
+    await state.update_data(pages_id=bid)
+    await state.set_state(PagesState.waiting)
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer('✏️ Введи количество страниц в твоём издании (число):')
+    await callback.answer()
 
 
 @dp.callback_query(F.data.in_({'edit_prev', 'edit_next', 'edit_noop', 'edit_done'}))
@@ -1695,7 +1710,45 @@ async def cmd_reading(message: Message):
     for b in books:
         parts.append(book_card(b))
         parts.append(SEP)
-    await message.answer('\n'.join(parts))
+    b = InlineKeyboardBuilder()
+    for bk in books:
+        b.button(text=f'✏️ Страницы: {bk["title"][:24]}', callback_data=f'pg_{bk["id"]}')
+    b.adjust(1)
+    parts.append('Количество страниц можно поправить под своё издание 👆')
+    await message.answer('\n'.join(parts), reply_markup=b.as_markup())
+
+
+@dp.callback_query(F.data.startswith('pg_'))
+async def pg_pick(callback: CallbackQuery, state: FSMContext):
+    bid = int(callback.data.split('_')[1])
+    await state.update_data(pages_id=bid)
+    await state.set_state(PagesState.waiting)
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer('✏️ Введи количество страниц в твоём издании (число):')
+    await callback.answer()
+
+
+@dp.message(PagesState.waiting)
+async def pages_save(message: Message, state: FSMContext):
+    if not message.text: return
+    try:
+        n = int(message.text.strip())
+        if n < 1: raise ValueError
+    except ValueError:
+        await message.answer('Введи положительное число страниц.'); return
+    data = await state.get_data()
+    bid = data.get('pages_id')
+    if not bid: await state.clear(); return
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT * FROM user_books WHERE id = ? AND user_id = ?', (bid, message.from_user.id))
+    bk = cur.fetchone()
+    if not bk: conn.close(); await state.clear(); return
+    cur_page = min(bk['current_page'] or 0, n)
+    cur.execute('UPDATE user_books SET total_pages = ?, current_page = ? WHERE id = ?', (n, cur_page, bid))
+    cur.execute('SELECT * FROM user_books WHERE id = ?', (bid,))
+    bk2 = cur.fetchone(); conn.commit(); conn.close()
+    await state.clear()
+    await message.answer('✏️ Количество страниц обновлено:\n' + book_card(bk2), reply_markup=MAIN_KB)
 
 
 @dp.message(Command('rate'))
@@ -1821,7 +1874,9 @@ async def read_book(callback: CallbackQuery):
     cur.execute('SELECT * FROM user_books WHERE id = ?', (bid,))
     bk2 = cur.fetchone(); conn.close()
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer(book_card(bk2) + '\n\n/progress — страницы, /bookmark — фото-закладка, /rate — оценка.')
+    kb = InlineKeyboardBuilder()
+    kb.row(InlineKeyboardButton(text='✏️ Исправить кол-во страниц', callback_data=f'pg_{bid}'))
+    await callback.message.answer(book_card(bk2) + '\n\n/progress — страницы, /bookmark — фото-закладка, /rate — оценка.', reply_markup=kb.as_markup())
     await callback.answer('Читаю ✅')
 
 
@@ -2215,13 +2270,14 @@ async def send_year_reports():
 
 
 async def keep_alive():
-    await asyncio.sleep(60)
+    await asyncio.sleep(30)
     while True:
         try:
             async with aiohttp.ClientSession() as s:
                 async with s.get(SERVICE_URL, timeout=aiohttp.ClientTimeout(total=30)) as r: logging.info(f'ping {r.status}')
-        except Exception as e: logging.warning(e)
-        await asyncio.sleep(600)
+        except Exception as e:
+            logging.warning(f'Keep-alive error: {e}')
+        await asyncio.sleep(240)
 
 
 async def run_polling():
@@ -2245,7 +2301,7 @@ async def main():
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. Админ-панель /astats, weekly-дайджест /digest.')
+    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. Keep-alive 4 мин, правка страниц ✏️.')
     await asyncio.Event().wait()
 
 
