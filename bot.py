@@ -40,7 +40,7 @@ MAIN_KB = ReplyKeyboardMarkup(
         [KeyboardButton(text='📚 План'), KeyboardButton(text='📖 Читаю')],
         [KeyboardButton(text='📈 Прогресс'), KeyboardButton(text='🏆 Рейтинг')],
         [KeyboardButton(text='➕ Добавить'), KeyboardButton(text='✏️ Править')],
-        [KeyboardButton(text='👥 Друзья'), KeyboardButton(text='💡 Рекомендации')],
+        [KeyboardButton(text='👥 Люди в боте'), KeyboardButton(text='💡 Рекомендации')],
         [KeyboardButton(text='🔥 Серия'), KeyboardButton(text='📊 Статистика')],
         [KeyboardButton(text='🎯 Ещё книги'), KeyboardButton(text='🏁 Итоги')],
         [KeyboardButton(text='🛠 Поддержка'), KeyboardButton(text='💛 Поддержать')],
@@ -64,6 +64,7 @@ COMMANDS = [
     ('streak', 'Серия дней подряд'),
     ('top', 'Рейтинг: кто больше прочитал'),
     ('more', 'Добавить/догенерировать книги'),
+    ('people', 'Люди в боте — добавить в друзья'),
     ('recs', 'Что рекомендуют друзья'),
     ('year', 'Годовой отчёт'),
     ('nudge', 'Напоминание «вернись к книге»'),
@@ -71,9 +72,9 @@ COMMANDS = [
     ('suggest', 'Подобрать новое по вкусу'),
     ('add', 'Добавить книгу по названию'),
     ('export', 'Файл со списком и прогрессом'),
-    ('friends', 'Друзья и их прогресс'),
+    ('friends', 'Мои друзья'),
     ('feed', 'Лента друзей: что читают/прочитали'),
-    ('addfriend', 'Добавить друга'),
+    ('addfriend', 'Добавить друга по id/username'),
     ('report', 'Сообщить о проблеме / обратная связь'),
     ('donate', 'Поддержать проект (добровольно)'),
     ('myid', 'Мой id и username'),
@@ -144,6 +145,7 @@ OFFSETS = {}
 SUGGEST_CACHE = {}
 RECS_CACHE = {}
 EDIT_PAGE = {}
+PEOPLE_PAGE = {}
 
 ACHIEVEMENTS = {
     'first_book': ('🎉 Первая книга!', 'Ты начал читать первую книгу из плана.'),
@@ -577,13 +579,61 @@ def admin_donates_text():
     return '\n'.join(lines)
 
 
+def admin_users_text():
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT id, username, first_name, created_at FROM users ORDER BY created_at DESC LIMIT 40')
+    rows = cur.fetchall(); conn.close()
+    if not rows:
+        return '👥 Пока нет пользователей.'
+    lines = ['👥 Участники бота (последние 40):', SEP]
+    for r in rows:
+        lines.append(f"• {r['first_name']} (@{r['username'] or '—'}) · id {r['id']} · {str(r['created_at'])[:10]}")
+    return '\n'.join(lines)
+
+
 def admin_keyboard():
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text='🔄 Обновить', callback_data='astats_refresh'))
     b.row(InlineKeyboardButton(text='🛠 Жалобы', callback_data='astats_reports'),
           InlineKeyboardButton(text='💰 Донаты', callback_data='astats_donates'))
-    b.row(InlineKeyboardButton(text='🏆 Топ недели', callback_data='astats_top'))
+    b.row(InlineKeyboardButton(text='🏆 Топ недели', callback_data='astats_top'),
+          InlineKeyboardButton(text='👥 Участники', callback_data='astats_users'))
     return b.as_markup()
+
+
+def people_view(uid, page):
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT id, username, first_name FROM users WHERE id != ? ORDER BY first_name', (uid,))
+    all_rows = cur.fetchall()
+    cur.execute('SELECT friend_id FROM friends WHERE user_id = ?', (uid,))
+    friend_ids = {r['friend_id'] for r in cur.fetchall()}
+    conn.close()
+    per_page = 8
+    tp = max(1, (len(all_rows) + per_page - 1) // per_page)
+    page = max(0, min(page, tp - 1))
+    PEOPLE_PAGE[uid] = page
+    chunk = all_rows[page * per_page:(page + 1) * per_page]
+    lines = [f'👥 Люди в боте ({len(all_rows)}) · стр. {page + 1}/{tp}', SEP]
+    if not chunk:
+        lines.append('Пока больше никого нет. Пригласи друзей!')
+    for r in chunk:
+        mark = '✅' if r['id'] in friend_ids else '➕'
+        uname = f' @{r["username"]}' if r['username'] else ''
+        lines.append(f"{mark} {r['first_name']}{uname}")
+    lines.append(SEP)
+    lines.append('Жми 🤝 — добавить в друзья.')
+    b = InlineKeyboardBuilder()
+    for r in chunk:
+        if r['id'] in friend_ids:
+            b.button(text=f'✅ {r["first_name"][:16]}', callback_data='ppl_noop')
+        else:
+            b.button(text=f'🤝 {r["first_name"][:16]}', callback_data=f'ppl_add_{r["id"]}')
+    b.adjust(2)
+    if tp > 1:
+        b.row(InlineKeyboardButton(text='⬅️', callback_data='ppl_prev'),
+              InlineKeyboardButton(text=f'{page + 1}/{tp}', callback_data='ppl_noop'),
+              InlineKeyboardButton(text='➡️', callback_data='ppl_next'))
+    return '\n'.join(lines), b.as_markup()
 
 
 def year_report(uid):
@@ -972,18 +1022,23 @@ async def do_add(message: Message, query: str):
 HELP = ('\n\nКоманды (или кнопки внизу):\n/choose — что читать\n/reading — читаю сейчас\n/progress — отметить страницы\n'
         '/bookmark — фото-закладка (или просто пришли фото)\n/where — где остановился\n/edit — править список\n'
         '/stats — статистика\n/digest — дайджест за неделю\n/streak — серия дней\n/top — рейтинг\n/more — добавить книги\n'
-        '/recs — рекомендации друзей\n/year — годовой отчёт\n/nudge — «вернись к книге»\n/rate — оценить книгу\n'
-        '/suggest — подобрать новое\n/add Название — добавить\n/plan — план\n/export — файл со списком\n'
-        '/friends — друзья\n/feed — лента друзей\n/addfriend @ник — добавить друга\n/report — сообщить о проблеме\n'
-        '/donate — поддержать проект\n/myid — мой id\n/help — список команд\n/reset — заново')
+        '/people — люди в боте (добавить в друзья)\n/recs — рекомендации друзей\n/year — годовой отчёт\n'
+        '/nudge — «вернись к книге»\n/rate — оценить книгу\n/suggest — подобрать новое\n/add Название — добавить\n'
+        '/plan — план\n/export — файл со списком\n/friends — мои друзья\n/feed — лента друзей\n'
+        '/report — сообщить о проблеме\n/donate — поддержать проект\n/myid — мой id\n/help — список команд\n/reset — заново')
 
 
 @dp.message(Command('start'))
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
-    u = get_user(message.from_user.id)
+    uid = message.from_user.id
+    u = get_user(uid)
     if u:
-        await message.answer(build_plan_text(u, get_user_books(u['id'])) + top_preview(u['id']) + HELP, reply_markup=MAIN_KB)
+        conn = get_connection(); cur = conn.cursor()
+        cur.execute('UPDATE users SET username = ?, first_name = ? WHERE id = ?',
+                    (message.from_user.username or '', message.from_user.first_name or 'Друг', uid))
+        conn.commit(); conn.close()
+        await message.answer(build_plan_text(u, get_user_books(uid)) + top_preview(uid) + HELP, reply_markup=MAIN_KB)
     else:
         await start_onboarding(message, state)
 
@@ -1011,6 +1066,8 @@ async def astats_switch(callback: CallbackQuery):
         txt = admin_donates_text()
     elif action == 'top':
         txt = top_text(ADMIN_ID, 7, 'all')
+    elif action == 'users':
+        txt = admin_users_text()
     else:
         txt = admin_stats_text()
     await callback.message.edit_text(txt, reply_markup=admin_keyboard())
@@ -1022,6 +1079,56 @@ async def cmd_digest(message: Message):
     txt = digest_text(message.from_user.id)
     if not txt: await message.answer('Напиши /start.'); return
     await message.answer(txt)
+
+
+@dp.message(Command('people'))
+async def cmd_people(message: Message):
+    uid = message.from_user.id
+    if not get_user(uid): await message.answer('Сначала /start.'); return
+    PEOPLE_PAGE[uid] = 0
+    text, kb = people_view(uid, 0)
+    await message.answer(text, reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith('ppl_add_'))
+async def ppl_add(callback: CallbackQuery):
+    uid = callback.from_user.id
+    fid = int(callback.data.split('_')[2])
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT id FROM friends WHERE user_id = ? AND friend_id = ?', (uid, fid))
+    if cur.fetchone():
+        conn.close()
+        await callback.answer('Уже в друзьях')
+    else:
+        cur.execute('INSERT INTO friends (user_id, friend_id) VALUES (?, ?)', (uid, fid))
+        conn.commit(); conn.close()
+        if grant_achievement(uid, 'first_friend'):
+            t, d = ACHIEVEMENTS['first_friend']
+            try:
+                await callback.message.answer(f'{t}\n{d}')
+            except Exception:
+                pass
+        await callback.answer('Добавлен в друзья 🤝')
+    text, kb = people_view(uid, PEOPLE_PAGE.get(uid, 0))
+    try:
+        await callback.message.edit_text(text, reply_markup=kb)
+    except Exception:
+        pass
+
+
+@dp.callback_query(F.data.in_({'ppl_prev', 'ppl_next', 'ppl_noop'}))
+async def ppl_nav(callback: CallbackQuery):
+    uid = callback.from_user.id
+    if callback.data == 'ppl_prev':
+        PEOPLE_PAGE[uid] = max(0, PEOPLE_PAGE.get(uid, 0) - 1)
+    elif callback.data == 'ppl_next':
+        PEOPLE_PAGE[uid] = PEOPLE_PAGE.get(uid, 0) + 1
+    text, kb = people_view(uid, PEOPLE_PAGE.get(uid, 0))
+    try:
+        await callback.message.edit_text(text, reply_markup=kb)
+    except Exception:
+        pass
+    await callback.answer()
 
 
 @dp.message(Command('report'))
@@ -1207,7 +1314,7 @@ async def cmd_recs(message: Message):
                    ORDER BY f.rating DESC, f.id DESC LIMIT 10''', (uid,))
     rows = cur.fetchall(); conn.close()
     if not rows:
-        await message.answer('Пока друзья ничего не рекомендовали (оценки ⭐4–5). Добавь друзей: /addfriend'); return
+        await message.answer('Пока друзья ничего не рекомендовали (оценки ⭐4–5). Добавь друзей: /people'); return
     RECS_CACHE[uid] = [dict(r) for r in rows]
     lines = ['👥 Что рекомендуют друзья', SEP]
     b = InlineKeyboardBuilder()
@@ -1480,7 +1587,7 @@ async def cmd_feed(message: Message):
     cur.execute('SELECT f.friend_id, u.first_name FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?', (uid,))
     rows = cur.fetchall(); conn.close()
     if not rows:
-        await message.answer('Пока нет друзей. Добавь: /addfriend @username (или id из /myid).'); return
+        await message.answer('Пока нет друзей. Открой /people и добавь кого-нибудь из участников бота.'); return
     parts = ['👥 Лента друзей', SEP]
     for r in rows:
         fb = get_user_books(r['friend_id'])
@@ -1538,7 +1645,7 @@ async def cmd_addfriend(message: Message):
     uid = message.from_user.id
     if not get_user(uid): await message.answer('Сначала /start.'); return
     arg = message.text.partition(' ')[2].strip().lstrip('@')
-    if not arg: await message.answer('Формат: /addfriend @username или /addfriend id'); return
+    if not arg: await message.answer('Формат: /addfriend @username или /addfriend id. Или проще: /people'); return
     conn = get_connection(); cur = conn.cursor()
     if arg.isdigit():
         cur.execute('SELECT * FROM users WHERE id = ?', (int(arg),))
@@ -1546,10 +1653,10 @@ async def cmd_addfriend(message: Message):
         cur.execute('SELECT * FROM users WHERE lower(username) = ?', (arg.lower(),))
     friend = cur.fetchone()
     if not friend:
-        conn.close(); await message.answer('Не нашёл такого пользователя. Пусть друг сначала запустит бота (/start) и пришлёт id (/myid).'); return
+        conn.close(); await message.answer('Не нашёл такого пользователя. Попробуй /people — там все участники бота.'); return
     fid = friend['id']
     if fid == uid:
-        conn.close(); await message.answer('Это ты 🙂 Добавь друга.'); return
+        conn.close(); await message.answer('Это ты 🙂'); return
     cur.execute('SELECT id FROM friends WHERE user_id = ? AND friend_id = ?', (uid, fid))
     if cur.fetchone():
         conn.close(); await message.answer('Уже в друзьях.'); return
@@ -1568,7 +1675,7 @@ async def cmd_friends(message: Message):
     cur.execute('SELECT f.friend_id, u.first_name, u.username FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?', (uid,))
     rows = cur.fetchall(); conn.close()
     if not rows:
-        await message.answer('Пока нет друзей. Добавь: /addfriend @username (или id из /myid).'); return
+        await message.answer('Пока нет друзей. Открой /people — там все, кто добавил бота, и добавь кого-нибудь в один тап.'); return
     b = InlineKeyboardBuilder()
     for r in rows:
         label = f"👤 {r['first_name']}" + (f" (@{r['username']})" if r['username'] else '')
@@ -2123,9 +2230,9 @@ async def btn_edit(message: Message):
     await cmd_edit(message)
 
 
-@dp.message(F.text == '👥 Друзья')
-async def btn_friends(message: Message):
-    await cmd_friends(message)
+@dp.message(F.text == '👥 Люди в боте')
+async def btn_people(message: Message):
+    await cmd_people(message)
 
 
 @dp.message(F.text == '💡 Рекомендации')
@@ -2303,7 +2410,7 @@ async def main():
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. Keep-alive 4 мин, правка страниц ✏️, +Тони Шей/Сет Годин.')
+    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. /people — все участники + добавление в друзья.')
     await asyncio.Event().wait()
 
 
