@@ -251,6 +251,12 @@ def get_user_books(uid):
     r = cur.fetchall(); conn.close(); return r
 
 
+def people_count():
+    conn = get_connection(); cur = conn.cursor()
+    cur.execute('SELECT COUNT(*) AS c FROM users')
+    n = cur.fetchone()['c']; conn.close(); return int(n or 0)
+
+
 def days_since_reading(uid):
     conn = get_connection(); cur = conn.cursor()
     cur.execute('SELECT MAX(day) AS d FROM reading_log WHERE user_id = ? AND pages > 0', (uid,))
@@ -601,7 +607,7 @@ def admin_keyboard():
     return b.as_markup()
 
 
-def people_view(uid, page):
+def people_view(uid, page, allow_add=True):
     conn = get_connection(); cur = conn.cursor()
     cur.execute('SELECT id, username, first_name FROM users WHERE id != ? ORDER BY first_name', (uid,))
     all_rows = cur.fetchall()
@@ -615,16 +621,18 @@ def people_view(uid, page):
     chunk = all_rows[page * per_page:(page + 1) * per_page]
     lines = [f'👥 Люди в боте ({len(all_rows)}) · стр. {page + 1}/{tp}', SEP]
     if not chunk:
-        lines.append('Пока больше никого нет. Пригласи друзей!')
+        lines.append('Пока больше никого нет. Будь первым!')
     for r in chunk:
-        mark = '✅' if r['id'] in friend_ids else '➕'
+        mark = '✅' if r['id'] in friend_ids else ('➕' if allow_add else '👤')
         uname = f' @{r["username"]}' if r['username'] else ''
         lines.append(f"{mark} {r['first_name']}{uname}")
     lines.append(SEP)
-    lines.append('Жми 🤝 — добавить в друзья.')
+    lines.append('Жми 🤝 — добавить в друзья.' if allow_add else 'Чтобы добавлять друзей — пройди /start.')
     b = InlineKeyboardBuilder()
     for r in chunk:
-        if r['id'] in friend_ids:
+        if not allow_add:
+            b.button(text=f'👤 {r["first_name"][:16]}', callback_data='ppl_noop')
+        elif r['id'] in friend_ids:
             b.button(text=f'✅ {r["first_name"][:16]}', callback_data='ppl_noop')
         else:
             b.button(text=f'🤝 {r["first_name"][:16]}', callback_data=f'ppl_add_{r["id"]}')
@@ -993,7 +1001,14 @@ def pick_replacement(pool, plan, rejected, genre, profile):
 
 async def start_onboarding(message, state):
     await state.clear()
-    await message.answer('👋 Привет! Я помогу читать осознанно в 2027.\n\n1️⃣ Какие 3-5 книг тебе больше всего понравились? (через запятую)')
+    n = people_count()
+    kb = InlineKeyboardBuilder()
+    kb.row(InlineKeyboardButton(text=f'👥 Кто уже в боте ({n})', callback_data='ppl_public'))
+    await message.answer(
+        f'👋 Привет! Нас уже {n} 📚\nЯ помогу читать осознанно в 2027.\n\n'
+        f'1️⃣ Какие 3-5 книг тебе больше всего понравились? (через запятую)\n\n'
+        f'Загляни, кто уже с нами 👇',
+        reply_markup=kb.as_markup())
     await state.set_state(OnboardingState.waiting_for_favorites)
 
 
@@ -1038,7 +1053,8 @@ async def cmd_start(message: Message, state: FSMContext):
         cur.execute('UPDATE users SET username = ?, first_name = ? WHERE id = ?',
                     (message.from_user.username or '', message.from_user.first_name or 'Друг', uid))
         conn.commit(); conn.close()
-        await message.answer(build_plan_text(u, get_user_books(uid)) + top_preview(uid) + HELP, reply_markup=MAIN_KB)
+        head = f'👥 Нас уже {people_count()} 📚 · жми «👥 Люди в боте»\n\n'
+        await message.answer(head + build_plan_text(u, get_user_books(uid)) + top_preview(uid) + HELP, reply_markup=MAIN_KB)
     else:
         await start_onboarding(message, state)
 
@@ -1090,10 +1106,20 @@ async def cmd_people(message: Message):
     await message.answer(text, reply_markup=kb)
 
 
+@dp.callback_query(F.data == 'ppl_public')
+async def ppl_public(callback: CallbackQuery):
+    uid = callback.from_user.id
+    text, kb = people_view(uid, 0, allow_add=False)
+    await callback.message.answer(text, reply_markup=kb)
+    await callback.answer()
+
+
 @dp.callback_query(F.data.startswith('ppl_add_'))
 async def ppl_add(callback: CallbackQuery):
     uid = callback.from_user.id
     fid = int(callback.data.split('_')[2])
+    if not get_user(uid):
+        await callback.answer('Сначала пройди /start'); return
     conn = get_connection(); cur = conn.cursor()
     cur.execute('SELECT id FROM friends WHERE user_id = ? AND friend_id = ?', (uid, fid))
     if cur.fetchone():
@@ -2410,7 +2436,7 @@ async def main():
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. /people — все участники + добавление в друзья.')
+    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. Счётчик участников + «Кто уже в боте» при входе.')
     await asyncio.Event().wait()
 
 
