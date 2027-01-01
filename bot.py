@@ -38,16 +38,30 @@ dp = Dispatcher()
 MAIN_KB = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text='📚 План'), KeyboardButton(text='📖 Читаю')],
-        [KeyboardButton(text='📈 Прогресс'), KeyboardButton(text='🏆 Рейтинг')],
-        [KeyboardButton(text='➕ Добавить'), KeyboardButton(text='✏️ Править')],
-        [KeyboardButton(text='👥 Люди в боте'), KeyboardButton(text='💡 Рекомендации')],
-        [KeyboardButton(text='🔥 Серия'), KeyboardButton(text='📊 Статистика')],
-        [KeyboardButton(text='🎯 Ещё книги'), KeyboardButton(text='🏁 Итоги')],
+        [KeyboardButton(text='🎯 Выбрать книгу'), KeyboardButton(text='📈 Прогресс')],
+        [KeyboardButton(text='📊 Статистика'), KeyboardButton(text='🔥 Серия')],
+        [KeyboardButton(text='🏆 Рейтинг'), KeyboardButton(text='👥 Люди в боте')],
+        [KeyboardButton(text='💡 Рекомендации'), KeyboardButton(text='➕ Добавить')],
         [KeyboardButton(text='🛠 Поддержка'), KeyboardButton(text='💛 Поддержать')],
-        [KeyboardButton(text='ℹ️ Помощь'), KeyboardButton(text='🔄 Заново')],
+        [KeyboardButton(text='⚙️ Ещё')],
     ],
     resize_keyboard=True,
     input_field_placeholder='Выбери действие или введи /команду')
+
+MORE_KB = ReplyKeyboardMarkup(
+    keyboard=[
+        [KeyboardButton(text='🔖 Закладка'), KeyboardButton(text='📍 Где я')],
+        [KeyboardButton(text='📬 Дайджест'), KeyboardButton(text='🏁 Итоги')],
+        [KeyboardButton(text='🎯 Ещё книги'), KeyboardButton(text='✏️ Править')],
+        [KeyboardButton(text='📤 Экспорт'), KeyboardButton(text='🤝 Друзья')],
+        [KeyboardButton(text='📬 Лента'), KeyboardButton(text='🤝+ Друг по нику')],
+        [KeyboardButton(text='🆔 Мой id'), KeyboardButton(text='🔔 Напоминания')],
+        [KeyboardButton(text='⭐ Оценить'), KeyboardButton(text='🔎 Подобрать')],
+        [KeyboardButton(text='ℹ️ Помощь'), KeyboardButton(text='🔄 Заново')],
+        [KeyboardButton(text='⬅️ Назад')],
+    ],
+    resize_keyboard=True,
+    input_field_placeholder='Дополнительные команды')
 
 COMMANDS = [
     ('start', 'План и главное меню'),
@@ -195,6 +209,10 @@ class AddState(StatesGroup):
 
 
 class PagesState(StatesGroup):
+    waiting = State()
+
+
+class AddFriendState(StatesGroup):
     waiting = State()
 
 
@@ -1061,7 +1079,7 @@ async def cmd_start(message: Message, state: FSMContext):
 
 @dp.message(Command('menu'))
 async def cmd_menu(message: Message):
-    await message.answer('⌨️ Кнопки внизу. Команды /... тоже работают.', reply_markup=MAIN_KB)
+    await message.answer('⌨️ Главное меню внизу. «⚙️ Ещё» — все команды.', reply_markup=MAIN_KB)
 
 
 @dp.message(Command('astats'))
@@ -2223,7 +2241,17 @@ async def day_sel(callback: CallbackQuery, state: FSMContext):
     await callback.message.edit_reply_markup(reply_markup=get_days_keyboard(sel)); await callback.answer()
 
 
-# === КНОПКИ ГЛАВНОГО МЕНЮ ===
+# === ДВУХУРОВНЕВОЕ МЕНЮ: КНОПКИ ===
+
+@dp.message(F.text == '⚙️ Ещё')
+async def btn_more_menu(message: Message):
+    await message.answer('⚙️ Дополнительные команды:', reply_markup=MORE_KB)
+
+
+@dp.message(F.text == '⬅️ Назад')
+async def btn_back_menu(message: Message):
+    await message.answer('⌨️ Главное меню:', reply_markup=MAIN_KB)
+
 
 @dp.message(F.text == '📚 План')
 async def btn_plan(message: Message):
@@ -2235,25 +2263,29 @@ async def btn_reading(message: Message):
     await cmd_reading(message)
 
 
+@dp.message(F.text == '🎯 Выбрать книгу')
+async def btn_choose(message: Message):
+    await cmd_choose(message)
+
+
 @dp.message(F.text == '📈 Прогресс')
 async def btn_progress(message: Message, state: FSMContext):
     await cmd_progress(message, state)
 
 
+@dp.message(F.text == '📊 Статистика')
+async def btn_stats(message: Message):
+    await cmd_stats(message)
+
+
+@dp.message(F.text == '🔥 Серия')
+async def btn_streak(message: Message):
+    await cmd_streak(message)
+
+
 @dp.message(F.text == '🏆 Рейтинг')
 async def btn_top(message: Message):
     await cmd_top(message)
-
-
-@dp.message(F.text == '➕ Добавить')
-async def btn_add(message: Message, state: FSMContext):
-    await state.set_state(AddState.waiting_title)
-    await message.answer('📚 Напиши название книги, которую хочешь добавить:')
-
-
-@dp.message(F.text == '✏️ Править')
-async def btn_edit(message: Message):
-    await cmd_edit(message)
 
 
 @dp.message(F.text == '👥 Люди в боте')
@@ -2266,24 +2298,10 @@ async def btn_recs(message: Message):
     await cmd_recs(message)
 
 
-@dp.message(F.text == '🔥 Серия')
-async def btn_streak(message: Message):
-    await cmd_streak(message)
-
-
-@dp.message(F.text == '📊 Статистика')
-async def btn_stats(message: Message):
-    await cmd_stats(message)
-
-
-@dp.message(F.text == '🎯 Ещё книги')
-async def btn_more(message: Message):
-    await cmd_more(message)
-
-
-@dp.message(F.text == '🏁 Итоги')
-async def btn_year(message: Message):
-    await cmd_year(message)
+@dp.message(F.text == '➕ Добавить')
+async def btn_add(message: Message, state: FSMContext):
+    await state.set_state(AddState.waiting_title)
+    await message.answer('📚 Напиши название книги, которую хочешь добавить:')
 
 
 @dp.message(F.text == '🛠 Поддержка')
@@ -2294,6 +2312,105 @@ async def btn_report(message: Message, state: FSMContext):
 @dp.message(F.text == '💛 Поддержать')
 async def btn_donate(message: Message):
     await cmd_donate(message)
+
+
+@dp.message(F.text == '🔖 Закладка')
+async def btn_bookmark(message: Message, state: FSMContext):
+    await cmd_bookmark(message, state)
+
+
+@dp.message(F.text == '📍 Где я')
+async def btn_where(message: Message):
+    await cmd_where(message)
+
+
+@dp.message(F.text == '📬 Дайджест')
+async def btn_digest(message: Message):
+    await cmd_digest(message)
+
+
+@dp.message(F.text == '🏁 Итоги')
+async def btn_year(message: Message):
+    await cmd_year(message)
+
+
+@dp.message(F.text == '🎯 Ещё книги')
+async def btn_more(message: Message):
+    await cmd_more(message)
+
+
+@dp.message(F.text == '✏️ Править')
+async def btn_edit(message: Message):
+    await cmd_edit(message)
+
+
+@dp.message(F.text == '📤 Экспорт')
+async def btn_export(message: Message):
+    await cmd_export(message)
+
+
+@dp.message(F.text == '🤝 Друзья')
+async def btn_friends(message: Message):
+    await cmd_friends(message)
+
+
+@dp.message(F.text == '📬 Лента')
+async def btn_feed(message: Message):
+    await cmd_feed(message)
+
+
+@dp.message(F.text == '🤝+ Друг по нику')
+async def btn_addfriend(message: Message, state: FSMContext):
+    await state.set_state(AddFriendState.waiting)
+    await message.answer('🤝 Напиши @username или id друга (см. /people или /myid):')
+
+
+@dp.message(AddFriendState.waiting)
+async def addfriend_state(message: Message, state: FSMContext):
+    if not message.text: return
+    await state.clear()
+    uid = message.from_user.id
+    arg = message.text.strip().lstrip('@')
+    conn = get_connection(); cur = conn.cursor()
+    if arg.isdigit():
+        cur.execute('SELECT * FROM users WHERE id = ?', (int(arg),))
+    else:
+        cur.execute('SELECT * FROM users WHERE lower(username) = ?', (arg.lower(),))
+    friend = cur.fetchone()
+    if not friend:
+        conn.close(); await message.answer('Не нашёл. Открой «👥 Люди в боте» — там все участники.'); return
+    fid = friend['id']
+    if fid == uid:
+        conn.close(); await message.answer('Это ты 🙂'); return
+    cur.execute('SELECT id FROM friends WHERE user_id = ? AND friend_id = ?', (uid, fid))
+    if cur.fetchone():
+        conn.close(); await message.answer('Уже в друзьях.'); return
+    cur.execute('INSERT INTO friends (user_id, friend_id) VALUES (?, ?)', (uid, fid))
+    conn.commit(); conn.close()
+    await message.answer(f"🤝 Добавил: {friend['first_name']}. Смотри «🤝 Друзья» и «📬 Лента»", reply_markup=MAIN_KB)
+    if grant_achievement(uid, 'first_friend'):
+        t, d = ACHIEVEMENTS['first_friend']
+        await message.answer(f'{t}\n{d}')
+
+
+@dp.message(F.text == '🆔 Мой id')
+async def btn_myid(message: Message):
+    await cmd_myid(message)
+
+
+@dp.message(F.text == '🔔 Напоминания')
+async def btn_nudge(message: Message):
+    await cmd_nudge(message)
+
+
+@dp.message(F.text == '⭐ Оценить')
+async def btn_rate(message: Message, state: FSMContext):
+    await cmd_rate(message, state)
+
+
+@dp.message(F.text == '🔎 Подобрать')
+async def btn_suggest(message: Message):
+    await cmd_suggest(message)
 
 
 @dp.message(F.text == 'ℹ️ Помощь')
@@ -2436,7 +2553,7 @@ async def main():
     app = web.Application(); app.router.add_get('/', handle_root)
     runner = web.AppRunner(app); await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('PORT', 8080))).start()
-    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. Счётчик участников + «Кто уже в боте» при входе.')
+    print(f'✅ Бот запущен. Каталог: {len(SOURCES)} книг. Двухуровневое меню кнопок.')
     await asyncio.Event().wait()
 
 
